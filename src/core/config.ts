@@ -28,7 +28,7 @@ export function getDefaultConfig(): ToolConfig {
   return {
     vaultPath: getDefaultVaultPath(),
     branch: 'main',
-    enabledAgents: ['opencode', 'claude_desktop', 'claude_code', 'cursor', 'windsurf'],
+    enabledAgents: ['opencode', 'antigravity', 'claude_desktop', 'claude_code', 'cursor', 'windsurf'],
     autoBackup: true,
     envFile: getDefaultEnvPath(),
   };

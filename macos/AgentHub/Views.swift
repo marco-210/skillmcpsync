@@ -600,10 +600,11 @@ public struct ServersView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Circle()
-                            .fill(Color.green)
+                            .fill(srv.enabled ? Color.green : Color.secondary.opacity(0.45))
                             .frame(width: 8, height: 8)
                         Text(srv.name)
                             .font(.headline)
+                            .opacity(srv.enabled ? 1.0 : 0.6)
 
                         Text(srv.type?.uppercased() ?? "STDIO")
                             .font(.caption2.bold())
@@ -624,6 +625,15 @@ public struct ServersView: View {
                         }
 
                         Spacer()
+
+                        Button(action: {
+                            _ = client.toggleMcpServer(name: srv.name)
+                        }) {
+                            Image(systemName: srv.enabled ? "checkmark.circle.fill" : "circle.slash")
+                                .font(.caption)
+                                .foregroundColor(srv.enabled ? .green : .secondary)
+                        }
+                        .buttonStyle(.plain)
 
                         Button(action: {
                             client.copyMcpJson(name: srv.name)
@@ -647,8 +657,19 @@ public struct ServersView: View {
                         }
                     }
 
-                    if let cmd = srv.command {
-                        let fullCmd = "\(cmd) \((srv.args ?? []).joined(separator: " "))"
+                    if let url = srv.url, !url.isEmpty {
+                        HStack {
+                            Text("URL:")
+                                .font(.caption.bold())
+                                .foregroundColor(.secondary)
+                            Text(url)
+                                .font(.system(size: 11, design: .monospaced))
+                                .padding(4)
+                                .background(Color(NSColor.textBackgroundColor))
+                                .cornerRadius(4)
+                        }
+                    } else if let cmd = srv.command, !cmd.isEmpty {
+                        let fullCmd = "\(cmd) \((srv.args ?? []).joined(separator: " "))".trimmingCharacters(in: .whitespaces)
                         HStack {
                             Text(L10n.tr(.labelCommand))
                                 .font(.caption.bold())
@@ -1398,7 +1419,7 @@ public struct NewProjectPromptTemplateSheet: View {
 
             // Target Project Name Input
             HStack(spacing: 10) {
-                Text(L10n.tr(.labelCurrentProject) + ":")
+                Text(L10n.tr(.labelCurrentProject))
                     .font(.caption.bold())
                     .foregroundColor(.secondary)
                 TextField("\(client.currentProjectName)", text: $targetProjectName)
@@ -1452,7 +1473,7 @@ public struct NewProjectPromptTemplateSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
 
-                Button("完成") {
+                Button(L10n.tr(.btnClose)) {
                     dismiss()
                 }
                 .buttonStyle(.bordered)
@@ -1956,24 +1977,38 @@ public struct MemoryView: View {
                     .frame(maxWidth: .infinity)
                     .padding(40)
                 } else {
-                    List(client.memoryEntries) { entry in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text("[\(entry.namespace)/\(entry.key)]")
-                                    .font(.headline)
-                                Spacer()
-                                Text("@\(entry.author)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(client.memoryEntries) { entry in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("[\(entry.namespace)/\(entry.key)]")
+                                        .font(.headline)
+                                    Text("v\(entry.version)")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.15))
+                                        .foregroundColor(.orange)
+                                        .cornerRadius(4)
+                                    Spacer()
+                                    Text("@\(entry.author)")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Text(entry.value)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(8)
+                                    .background(Color(NSColor.textBackgroundColor))
+                                    .cornerRadius(6)
                             }
-                            Text(entry.value)
-                                .font(.system(.caption, design: .monospaced))
-                                .padding(8)
-                                .background(Color(NSColor.textBackgroundColor))
-                                .cornerRadius(6)
+                            .padding(12)
+                            .background(Color(NSColor.controlBackgroundColor))
+                            .cornerRadius(10)
                         }
-                        .padding(.vertical, 4)
                     }
+                    .padding([.horizontal, .bottom])
                 }
             }
         }

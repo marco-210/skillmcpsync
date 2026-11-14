@@ -48,6 +48,9 @@ export class AccessControl {
    * Check if an agent has permission to read from a namespace.
    */
   canRead(agentId: string, namespace: string): boolean {
+    if (Object.keys(this.permissions).length === 0) {
+      return true;
+    }
     const perm = this.permissions[agentId]?.[namespace];
     // If agent has wildcard '*' permission or explicit namespace permission
     if (perm === 'read' || perm === 'read_write') {
@@ -61,6 +64,9 @@ export class AccessControl {
    * Check if an agent has permission to write to a namespace.
    */
   canWrite(agentId: string, namespace: string): boolean {
+    if (Object.keys(this.permissions).length === 0) {
+      return true;
+    }
     const perm = this.permissions[agentId]?.[namespace];
     if (perm === 'write' || perm === 'read_write') {
       return true;
@@ -130,6 +136,9 @@ export class AccessControl {
     acl.grant('reviewer', 'code', 'read');
     acl.grant('reviewer', 'shared', 'read_write');
 
+    // System internal operations (directives, automated sync)
+    acl.grant('system', '*', 'read_write');
+
     return acl;
   }
 }
@@ -150,7 +159,9 @@ export class SharedMemoryPool {
   private store: Map<string, MemoryEntry> = new Map();
   private history: AuditLogEntry[] = [];
   private conflicts: ConflictRecord[] = [];
+  private scratchpads: Record<string, string[]> = {};
   private agentPriorities: Map<string, number> = new Map([
+    ['system', 40],
     ['reviewer', 30],
     ['coder', 20],
     ['researcher', 10],
@@ -250,6 +261,14 @@ export class SharedMemoryPool {
             details: `Priority conflict: Agent '${agentId}' (p=${incomingPriority}) cannot overwrite '${existing.author}' (p=${existingPriority})`,
           };
           this.conflicts.push(conflict);
+          this.history.push({
+            action: 'conflict_resolved',
+            agent: agentId,
+            key: fullKey,
+            version: existing.version,
+            timestamp: now,
+            detail: conflict.details,
+          });
           throw new Error(conflict.details);
         }
       } else if (strategy === 'merge') {
@@ -463,6 +482,9 @@ export class SharedMemoryPool {
       entries: this.getAllEntries(),
       history: this.getHistory(),
       conflicts: this.getConflicts(),
+      ...(Object.keys(this.scratchpads).length > 0
+        ? { scratchpads: JSON.parse(JSON.stringify(this.scratchpads)) }
+        : {}),
     };
   }
 
@@ -480,6 +502,12 @@ export class SharedMemoryPool {
     }
     if (data.conflicts) {
       this.conflicts = [...data.conflicts];
+    }
+    if (data.scratchpads) {
+      this.scratchpads = {};
+      for (const [agentId, notes] of Object.entries(data.scratchpads)) {
+        this.scratchpads[agentId] = Array.isArray(notes) ? [...notes] : [];
+      }
     }
   }
 }

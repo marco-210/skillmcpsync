@@ -1,6 +1,8 @@
 import { loadConfig } from '../core/config.js';
 import { VaultManager } from '../core/vault.js';
+import { SecretManager } from '../core/secrets.js';
 import { AdapterRegistry } from '../adapters/registry.js';
+import { CanonicalMcpServer } from '../core/types.js';
 import { logger } from '../utils/logger.js';
 import pc from 'picocolors';
 
@@ -9,10 +11,18 @@ export interface DiffOptions {
   vault?: string;
 }
 
+function describeServerTarget(server: CanonicalMcpServer): string {
+  if (server.type === 'remote' || (server.url && !server.command)) {
+    return `url: ${server.url || '(none)'}`;
+  }
+  return `command: ${server.command || ''} ${(server.args || []).join(' ')}`.trim();
+}
+
 export async function diffCommand(options: DiffOptions): Promise<void> {
   const config = loadConfig();
   const vaultPath = options.vault || config.vaultPath;
   const vault = new VaultManager(vaultPath);
+  const secretManager = new SecretManager(config.envFile);
 
   logger.header('Configuration Diff');
 
@@ -32,26 +42,27 @@ export async function diffCommand(options: DiffOptions): Promise<void> {
       ).sort();
 
       for (const name of allNames) {
-        const vServer = vaultServers[name];
+        const rawVaultServer = vaultServers[name];
+        const vServer = rawVaultServer ? secretManager.resolveObject(rawVaultServer) : undefined;
         const aServer = agentServers[name];
 
         if (vServer && !aServer) {
           console.log(pc.green(`  + [Vault Only] ${name}`));
-          console.log(pc.dim(`      command: ${vServer.command} ${(vServer.args || []).join(' ')}`));
+          console.log(pc.dim(`      ${describeServerTarget(rawVaultServer)}`));
           hasDiff = true;
         } else if (!vServer && aServer) {
           console.log(pc.red(`  - [Local Only] ${name}`));
-          console.log(pc.dim(`      command: ${aServer.command} ${(aServer.args || []).join(' ')}`));
+          console.log(pc.dim(`      ${describeServerTarget(aServer)}`));
           hasDiff = true;
         } else if (vServer && aServer) {
-          // Compare fields
-          const vCmd = `${vServer.command || ''} ${(vServer.args || []).join(' ')}`.trim();
-          const aCmd = `${aServer.command || ''} ${(aServer.args || []).join(' ')}`.trim();
+          // Compare fields (both stdio command+args and remote url)
+          const vTarget = describeServerTarget(vServer);
+          const aTarget = describeServerTarget(aServer);
 
-          if (vCmd !== aCmd) {
+          if (vTarget !== aTarget) {
             console.log(pc.yellow(`  ~ [Modified] ${name}`));
-            console.log(pc.green(`      vault: ${vCmd}`));
-            console.log(pc.red(`      local: ${aCmd}`));
+            console.log(pc.green(`      vault: ${describeServerTarget(rawVaultServer)}`));
+            console.log(pc.red(`      local: ${aTarget}`));
             hasDiff = true;
           }
         }

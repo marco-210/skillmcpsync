@@ -4,6 +4,7 @@ import SwiftUI
 struct AgentHubApp: App {
     @State private var selectedItem: NavigationItem? = .overview
     @ObservedObject var langManager = LanguageManager.shared
+    @ObservedObject var client = DaemonClient.shared
 
     var body: some Scene {
         WindowGroup {
@@ -26,7 +27,7 @@ struct AgentHubApp: App {
             }
             .frame(minWidth: 860, minHeight: 580)
             .overlay(alignment: .bottomTrailing) {
-                if let toast = DaemonClient.shared.toastMessage {
+                if let toast = client.toastMessage {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(.green)

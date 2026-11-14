@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { execSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { CanonicalMcpServer, CanonicalSkill } from '../core/types.js';
 import { VaultManager } from '../core/vault.js';
 import { AdapterRegistry } from '../adapters/registry.js';
@@ -90,10 +90,10 @@ export class DiscoveryEngine {
 
     // Local stdio server
     if (server.command) {
-      try {
-        // Test if command executable is found in system PATH
-        const checkCmd = process.platform === 'win32' ? `where ${server.command}` : `which ${server.command}`;
-        execSync(checkCmd, { stdio: 'ignore' });
+      // Safe PATH lookup without shell interpolation
+      const whichBin = process.platform === 'win32' ? 'where' : 'which';
+      const check = spawnSync(whichBin, [server.command], { stdio: 'ignore' });
+      if (check.status === 0) {
         return {
           serverName: name,
           transport: 'stdio',
@@ -101,25 +101,25 @@ export class DiscoveryEngine {
           latencyMs: Date.now() - start,
           message: `Executable '${server.command}' found in PATH`,
         };
-      } catch {
-        // Fallback: check if command points to an existing file
-        if (fs.existsSync(server.command)) {
-          return {
-            serverName: name,
-            transport: 'stdio',
-            healthy: true,
-            latencyMs: Date.now() - start,
-            message: `Binary verified at '${server.command}'`,
-          };
-        }
+      }
+
+      // Fallback: check if command points to an existing file
+      if (fs.existsSync(server.command)) {
         return {
           serverName: name,
           transport: 'stdio',
-          healthy: false,
+          healthy: true,
           latencyMs: Date.now() - start,
-          message: `Executable '${server.command}' not found in PATH`,
+          message: `Binary verified at '${server.command}'`,
         };
       }
+      return {
+        serverName: name,
+        transport: 'stdio',
+        healthy: false,
+        latencyMs: Date.now() - start,
+        message: `Executable '${server.command}' not found in PATH`,
+      };
     }
 
     return {

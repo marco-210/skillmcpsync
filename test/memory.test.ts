@@ -148,3 +148,41 @@ test('Multi-Agent Shared Memory: Blackboard Aggregation & Assembled Solution', (
   assert.equal(posted.key, 'blackboard_solution');
   assert.equal(posted.metadata?.assembledFromBlackboard, true);
 });
+
+test('Multi-Agent Shared Memory: Scratchpad persistence & Priority conflict audit log', () => {
+  // Empty AccessControl defaults to open read/write matching describe()
+  const openAcl = new AccessControl();
+  assert.equal(openAcl.canRead('any_agent', 'custom'), true);
+  assert.equal(openAcl.canWrite('any_agent', 'custom'), true);
+
+  // Default team ACL allows 'system' writes
+  const teamAcl = AccessControl.createDefaultTeamACL();
+  assert.equal(teamAcl.canWrite('system', 'research'), true);
+
+  // Scratchpads survive SharedMemoryPool importData -> write -> exportData
+  const pool = new SharedMemoryPool(teamAcl, 'priority', {
+    version: '1.0.0',
+    updatedAt: new Date().toISOString(),
+    entries: {},
+    history: [],
+    conflicts: [],
+    scratchpads: {
+      researcher: ['Private thought 1', 'Private thought 2'],
+    },
+  });
+
+  pool.write('reviewer', 'shared', 'decision', 'Approved by reviewer');
+
+  // Lower-priority researcher cannot overwrite reviewer under 'priority' strategy, and audit history logs it
+  assert.throws(() => {
+    pool.write('researcher', 'shared', 'decision', 'Attempted override by researcher');
+  }, /Priority conflict/);
+
+  const history = pool.getHistory();
+  assert.equal(history.some((h) => h.action === 'conflict_resolved'), true);
+
+  const exported = pool.exportData();
+  assert.deepEqual(exported.scratchpads, {
+    researcher: ['Private thought 1', 'Private thought 2'],
+  });
+});

@@ -25,7 +25,6 @@ import {
   memoryProjectLogCommand,
   memoryProjectReadCommand,
   memoryDirectiveCommand,
-  memoryPromptFocusinCommand,
 } from './commands/memory.js';
 import {
   generateNewProjectPromptTemplate,
@@ -378,16 +377,19 @@ program
   .option('-p, --port <port>', 'Daemon port (default: 4949)')
   .option('-v, --vault <path>', 'Custom local vault directory path')
   .action(async (opts) => {
-    const port = opts.port ? parseInt(opts.port, 10) : 4949;
+    const parsedPort = opts.port ? parseInt(opts.port, 10) : 4949;
+    const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4949;
     const daemon = new SyncDaemon({ port, vaultPath: opts.vault });
-    await daemon.start();
-    logger.header(`Sync Daemon running on http://127.0.0.1:${port}`);
+    const boundPort = await daemon.start();
+    logger.header(`Sync Daemon running on http://127.0.0.1:${boundPort}`);
     console.log(pc.dim('Connected to macOS desktop management UI. Press Ctrl+C to stop.'));
-    // Keep alive
-    process.on('SIGINT', async () => {
+    // Keep alive and shut down cleanly on SIGINT / SIGTERM
+    const shutdown = async () => {
       await daemon.stop();
       process.exit(0);
-    });
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
   });
 
 program.parse(process.argv);

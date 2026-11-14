@@ -87,16 +87,24 @@ cat << 'EOF' > "${APP_BUNDLE}/Contents/Info.plist"
 </plist>
 EOF
 
-# Copy self-contained CLI bundle into Resources
+# Copy self-contained CLI bundle into Resources (exclude .app/.dmg artifacts)
 echo "Bundling embedded backend into App Resources..."
 mkdir -p "${APP_BUNDLE}/Contents/Resources/dist"
-cp -R "${DIST_DIR}/"* "${APP_BUNDLE}/Contents/Resources/dist/"
+find "${DIST_DIR}" -maxdepth 1 -type f \( -name "*.js" -o -name "*.mjs" -o -name "*.map" \) -exec cp {} "${APP_BUNDLE}/Contents/Resources/dist/" \;
+echo '{"type":"module"}' > "${APP_BUNDLE}/Contents/Resources/dist/package.json"
 
 cat << 'EOF' > "${APP_BUNDLE}/Contents/Resources/skillmcpsync-helper"
 #!/bin/bash
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.nvm/versions/node/$(ls $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin"
-node "${DIR}/dist/bin.js" "$@"
+NVM_BIN=""
+if [ -d "$HOME/.nvm/versions/node" ]; then
+  LATEST_NODE="$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)"
+  if [ -n "$LATEST_NODE" ]; then
+    NVM_BIN=":$HOME/.nvm/versions/node/$LATEST_NODE/bin"
+  fi
+fi
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin${NVM_BIN}"
+exec node "${DIR}/dist/bin.js" "$@"
 EOF
 chmod +x "${APP_BUNDLE}/Contents/Resources/skillmcpsync-helper"
 
@@ -109,7 +117,7 @@ ln -s /Applications "${STAGING_DIR}/Applications"
 # Step 6: Generate Production DMG with hdiutil
 echo "[5/5] Generating compressed DMG image (${DMG_PATH})..."
 hdiutil create \
-  -volname "Agent Controller" \
+  -volname "AgentHub" \
   -srcfolder "${STAGING_DIR}" \
   -ov \
   -format UDZO \

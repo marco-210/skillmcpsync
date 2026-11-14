@@ -238,14 +238,14 @@ function getWindowScreens(lang) {
             <div style="font-weight: 700; font-size: 0.95rem;">context7 <span style="background: rgba(139,92,246,0.15); color: #8B5CF6; font-size: 0.75rem; padding: 2px 6px; border-radius: 4px;">STDIO</span></div>
             <code style="font-size: 0.8rem; color: var(--text-secondary);">npx -y @context7/mcp-server</code>
           </div>
-          <span style="color: #10B981; font-size: 0.8rem; font-weight: 600;">● ${isEn ? "Healthy (5ms)" : "正常運作 (5ms)"}</span>
+          <span style="color: #10B981; font-size: 0.8rem; font-weight: 600;">● ${isEn ? "Healthy (5ms)" : (isHans ? "正常运作 (5ms)" : "正常運作 (5ms)")}</span>
         </div>
         <div style="background: var(--bg-secondary); border: 1px solid var(--border-light); padding: 12px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center;">
           <div>
             <div style="font-weight: 700; font-size: 0.95rem;">rea (Reverse Engineer Anything) <span style="background: rgba(139,92,246,0.15); color: #8B5CF6; font-size: 0.75rem; padding: 2px 6px; border-radius: 4px;">STDIO</span></div>
-            <code style="font-size: 0.8rem; color: var(--text-secondary);">python3 /Users/marco/AgentHub/mcps/rea/server.py</code>
+            <code style="font-size: 0.8rem; color: var(--text-secondary);">python3 ~/AgentHub/mcps/rea/server.py</code>
           </div>
-          <span style="color: #10B981; font-size: 0.8rem; font-weight: 600;">● ${isEn ? "Healthy (8ms)" : "正常運作 (8ms)"}</span>
+          <span style="color: #10B981; font-size: 0.8rem; font-weight: 600;">● ${isEn ? "Healthy (8ms)" : (isHans ? "正常运作 (8ms)" : "正常運作 (8ms)")}</span>
         </div>
       </div>
     `,
@@ -261,18 +261,18 @@ function getWindowScreens(lang) {
       <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
         <div style="background: var(--bg-secondary); border: 1px solid var(--border-light); padding: 14px; border-radius: 10px;">
           <div style="font-weight: 700; font-size: 0.95rem;">reverse-engineer-anything</div>
-          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">${isEn ? "Binary analysis & reverse engineering guidelines" : "專業逆向工程與二進制分析指令規範"}</div>
-          <div style="font-size: 0.75rem; color: #10B981; margin-top: 8px;">${isEn ? "Origin: AgentHub (Central)" : "來源: AgentHub (Central)"}</div>
+          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">${isEn ? "Binary analysis & reverse engineering guidelines" : (isHans ? "专业逆向工程与二进制分析指令规范" : "專業逆向工程與二進制分析指令規範")}</div>
+          <div style="font-size: 0.75rem; color: #10B981; margin-top: 8px;">${isEn ? "Origin: AgentHub (Central)" : (isHans ? "来源: AgentHub (Central)" : "來源: AgentHub (Central)")}</div>
         </div>
         <div style="background: var(--bg-secondary); border: 1px solid var(--border-light); padding: 14px; border-radius: 10px;">
           <div style="font-weight: 700; font-size: 0.95rem;">animate-css</div>
-          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">${isEn ? "CSS keyframes & smooth web animation styling" : "前端動態效果與 CSS Keyframes 設計"}</div>
-          <div style="font-size: 0.75rem; color: #10B981; margin-top: 8px;">${isEn ? "Origin: AgentHub (Central)" : "來源: AgentHub (Central)"}</div>
+          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">${isEn ? "CSS keyframes & smooth web animation styling" : (isHans ? "前端动态效果与 CSS Keyframes 设计" : "前端動態效果與 CSS Keyframes 設計")}</div>
+          <div style="font-size: 0.75rem; color: #10B981; margin-top: 8px;">${isEn ? "Origin: AgentHub (Central)" : (isHans ? "来源: AgentHub (Central)" : "來源: AgentHub (Central)")}</div>
         </div>
         <div style="background: var(--bg-secondary); border: 1px solid var(--border-light); padding: 14px; border-radius: 10px;">
           <div style="font-weight: 700; font-size: 0.95rem;">oh-my-opencode</div>
-          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">${isEn ? "OpenCode terminal workflow extension" : "OpenCode 終端深度集成與任務管理"}</div>
-          <div style="font-size: 0.75rem; color: #10B981; margin-top: 8px;">${isEn ? "Origin: AgentHub (Central)" : "來源: AgentHub (Central)"}</div>
+          <div style="font-size: 0.8rem; color: var(--text-secondary); margin-top: 4px;">${isEn ? "OpenCode terminal workflow extension" : (isHans ? "OpenCode 终端深度集成与任务管理" : "OpenCode 終端深度集成與任務管理")}</div>
+          <div style="font-size: 0.75rem; color: #10B981; margin-top: 8px;">${isEn ? "Origin: AgentHub (Central)" : (isHans ? "来源: AgentHub (Central)" : "來源: AgentHub (Central)")}</div>
         </div>
       </div>
     `,
@@ -280,31 +280,33 @@ function getWindowScreens(lang) {
     memory: `
       <div style="background: rgba(139, 92, 246, 0.08); border: 1px solid rgba(139, 92, 246, 0.3); border-radius: 10px; padding: 14px; margin-bottom: 16px;">
         <div style="font-weight: 700; color: #8B5CF6; font-size: 0.95rem; display: flex; align-items: center; gap: 6px;">
-          <span>🧠</span> ${isEn ? "Multi-Agent Shared Memory Pool (AGENT_MEMORY.md)" : "跨 Agent 共享長效記憶庫 (AGENT_MEMORY.md)"}
+          <span>🧠</span> ${isEn ? "Multi-Agent Shared Memory Pool (AGENT_MEMORY.md)" : (isHans ? "跨 Agent 共享长效记忆库 (AGENT_MEMORY.md)" : "跨 Agent 共享長效記憶庫 (AGENT_MEMORY.md)")}
         </div>
         <div style="font-size: 0.85rem; margin-top: 6px; color: var(--text-primary); line-height: 1.5;">
           ${isEn ? 
             "1. Before starting tasks: Always search shared memory for active architectural choices and known gotchas.<br>2. After key decisions or bug root-cause: Automatically record with agent provenance.<br>3. Keep only long-term high-value knowledge." :
-            "1. 每次開工前，優先搜尋 shared memory 中關於架構約束、規範與過往踩坑經驗。<br>2. 每完成一輪重要決策或找到 bug 根因，自動寫入 shared memory 並標記來源 Agent。<br>3. 不存瑣碎對話，只存長期高價值知識。"}
+            (isHans ?
+              "1. 每次开工前，优先搜索 shared memory 中关于架构约束、规范与过往踩坑经验。<br>2. 每完成一轮重要决策或找到 bug 根因，自动写入 shared memory 并标记来源 Agent。<br>3. 不存琐碎对话，只存长期高价值知识。" :
+              "1. 每次開工前，優先搜尋 shared memory 中關於架構約束、規範與過往踩坑經驗。<br>2. 每完成一輪重要決策或找到 bug 根因，自動寫入 shared memory 並標記來源 Agent。<br>3. 不存瑣碎對話，只存長期高價值知識。")}
         </div>
       </div>
       <div style="background: var(--bg-secondary); border: 1px solid var(--border-light); border-radius: 10px; padding: 14px; font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.6;">
-        <span style="color: #3B82F6;">[2026-10-25 14:30]</span> <b>@OpenCode</b>: ${isEn ? "Optimized memory graph query performance with indexing." : "優化了 SQLite 記憶圖譜查詢索引效能。"}<br>
-        <span style="color: #8B5CF6;">[2026-10-25 11:15]</span> <b>@Antigravity</b>: ${isEn ? "Configured context7 tool protocol with verified latency." : "確立 context7 工具協議並通過延遲測試。"}
+        <span style="color: #3B82F6;">[2026-10-25 14:30]</span> <b>@OpenCode</b>: ${isEn ? "Optimized memory graph query performance with indexing." : (isHans ? "优化了 SQLite 记忆图谱查询索引性能。" : "優化了 SQLite 記憶圖譜查詢索引效能。")}<br>
+        <span style="color: #8B5CF6;">[2026-10-25 11:15]</span> <b>@Antigravity</b>: ${isEn ? "Configured context7 tool protocol with verified latency." : (isHans ? "确立 context7 工具协议并通过延迟测试。" : "確立 context7 工具協議並通過延遲測試。")}
       </div>
     `,
 
     hub: `
       <div style="font-family: var(--font-mono); background: var(--bg-secondary); border: 1px solid var(--border-light); padding: 18px; border-radius: 10px; font-size: 0.85rem; line-height: 1.7;">
         <b style="color: #0071E3;">~/AgentHub/</b><br>
-        ├── <b>skills/</b> <span style="color: var(--text-secondary);">${isEn ? "(Stores all downloaded skills, supports Finder drag-and-drop)" : "(存放所有已下載 Skills，支援 Finder 直接拖放)"}</span><br>
+        ├── <b>skills/</b> <span style="color: var(--text-secondary);">${isEn ? "(Stores all downloaded skills, supports Finder drag-and-drop)" : (isHans ? "(存放所有已下载 Skills，支持 Finder 直接拖放)" : "(存放所有已下載 Skills，支援 Finder 直接拖放)")}</span><br>
         │   ├── reverse-engineer-anything/<br>
         │   ├── animate-css/<br>
         │   └── oh-my-opencode/<br>
-        ├── <b>mcps/</b> <span style="color: var(--text-secondary);">${isEn ? "(Centrally stores mcp-servers.json)" : "(集中存放 mcp-servers.json)"}</span><br>
+        ├── <b>mcps/</b> <span style="color: var(--text-secondary);">${isEn ? "(Centrally stores mcp-servers.json)" : (isHans ? "(集中存放 mcp-servers.json)" : "(集中存放 mcp-servers.json)")}</span><br>
         │   └── mcp-servers.json<br>
-        ├── <b>memory/</b> <span style="color: var(--text-secondary);">${isEn ? "(Cross-agent shared memory MEMORY.md)" : "(跨 Agent 共享記憶 MEMORY.md)"}</span><br>
-        └── README.md <span style="color: var(--text-secondary);">${isEn ? "(Documentation for humans & agents)" : "(使用說明檔案)"}</span>
+        ├── <b>memory/</b> <span style="color: var(--text-secondary);">${isEn ? "(Cross-agent shared memory MEMORY.md)" : (isHans ? "(跨 Agent 共享记忆 MEMORY.md)" : "(跨 Agent 共享記憶 MEMORY.md)")}</span><br>
+        └── README.md <span style="color: var(--text-secondary);">${isEn ? "(Documentation for humans & agents)" : (isHans ? "(使用说明文件)" : "(使用說明檔案)")}</span>
       </div>
     `
   };
@@ -435,15 +437,17 @@ function renderWindowScreen(screenKey) {
 
 function triggerMockSync() {
   const btn = document.querySelector(".mock-btn-sync");
-  if (!btn) return;
+  if (!btn || btn.disabled) return;
   const isEn = currentLang === 'en';
-  const originalText = btn.textContent;
-  btn.textContent = isEn ? "⚡️ Syncing..." : "⚡️ 同步進行中...";
+  const isHans = currentLang === 'zh-Hans';
+  const originalText = btn.dataset.origText || btn.textContent;
+  btn.dataset.origText = originalText;
+  btn.textContent = isEn ? "⚡️ Syncing..." : (isHans ? "⚡️ 同步进行中..." : "⚡️ 同步進行中...");
   btn.style.opacity = "0.7";
   btn.disabled = true;
 
   setTimeout(() => {
-    btn.textContent = isEn ? "✔ Sync Complete!" : "✔ 同步完成！";
+    btn.textContent = isEn ? "✔ Sync Complete!" : (isHans ? "✔ 同步完成！" : "✔ 同步完成！");
     btn.style.background = "#10B981";
     setTimeout(() => {
       btn.textContent = originalText;
@@ -456,14 +460,29 @@ function triggerMockSync() {
 
 // --- Copy helper ---
 function copyCommand(cmd, btnId) {
-  navigator.clipboard.writeText(cmd).then(() => {
+  const showFeedback = (label) => {
     const btn = document.getElementById(btnId);
-    if (btn) {
-      const orig = btn.innerText;
-      btn.innerText = "✔ Copied!";
-      setTimeout(() => {
-        btn.innerText = orig;
-      }, 1500);
+    if (!btn) return;
+    if (!btn.dataset.origText) {
+      btn.dataset.origText = btn.innerText;
     }
-  });
+    if (btn.dataset.timerId) {
+      clearTimeout(Number(btn.dataset.timerId));
+    }
+    btn.innerText = label;
+    btn.dataset.timerId = String(setTimeout(() => {
+      btn.innerText = btn.dataset.origText;
+      delete btn.dataset.timerId;
+    }, 1500));
+  };
+
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(cmd).then(() => {
+      showFeedback("✔ Copied!");
+    }).catch(() => {
+      showFeedback("⚠ Copy failed");
+    });
+  } else {
+    showFeedback("⚠ Copy unavailable");
+  }
 }

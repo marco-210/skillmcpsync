@@ -55,3 +55,34 @@ test('ProjectMemoryManager: records actions to episodic timeline', () => {
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('ProjectMemoryManager: preserves $ replacement tokens and coexisting rules', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-safe-'));
+  const mgr = new ProjectMemoryManager(tmpDir);
+  mgr.initProject('SafeProj', true);
+  mgr.injectProjectDirective('SafeProj');
+  mgr.injectAgentRules();
+
+  // Both directive and mandatory instruction should coexist in .mdc and .opencode/rules
+  const mdc = fs.readFileSync(path.join(tmpDir, '.cursor/rules/agent-memory.mdc'), 'utf8');
+  assert.match(mdc, /SafeProj Agent Directive/);
+  assert.match(mdc, /AGENT MEMORY MANDATORY INSTRUCTION/);
+
+  const opencodeRule = fs.readFileSync(path.join(tmpDir, '.opencode/rules/agent_memory.md'), 'utf8');
+  assert.match(opencodeRule, /SafeProj Agent Directive/);
+  assert.match(opencodeRule, /AGENT MEMORY MANDATORY INSTRUCTION/);
+
+  // Special regex replacement sequences ($&, $$, $`, $') must not be mangled
+  mgr.recordAction({
+    timestamp: '2026-11-13T10:00:00Z',
+    agent: 'cursor',
+    summary: "Fixed regex replace tokens $& and $$ and $' in templates",
+  });
+  mgr.updateSector('semantic', 'Cost formula uses $$100 and match token $& literally.');
+
+  const mem = mgr.readMemory();
+  assert.equal(mem.includes("Fixed regex replace tokens $& and $$ and $' in templates"), true);
+  assert.equal(mem.includes('Cost formula uses $$100 and match token $& literally.'), true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

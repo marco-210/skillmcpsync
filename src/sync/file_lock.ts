@@ -35,8 +35,13 @@ export class FileLock {
    * Try to acquire the lock immediately without blocking.
    * Returns true if acquired, false if held by another agent.
    */
-  tryAcquire(): boolean {
-    this.cleanStaleLock();
+  tryAcquire(staleAfterMs = 15000): boolean {
+    const parentDir = path.dirname(this.lockPath);
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
+
+    this.cleanStaleLock(staleAfterMs);
 
     try {
       // 'wx' flag ensures atomic creation; fails with EEXIST if already locked
@@ -63,11 +68,12 @@ export class FileLock {
    */
   async acquire(options: LockOptions = {}): Promise<void> {
     const timeoutMs = options.timeoutMs ?? 5000;
+    const staleAfterMs = options.staleAfterMs ?? 15000;
     const retryIntervalMs = options.retryIntervalMs ?? 100;
     const startTime = Date.now();
 
     while (true) {
-      if (this.tryAcquire()) {
+      if (this.tryAcquire(staleAfterMs)) {
         return;
       }
 

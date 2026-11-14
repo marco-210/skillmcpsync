@@ -138,6 +138,8 @@ export function memoryWriteCommand(
   const expectedVersion = options.version ? parseInt(options.version, 10) : undefined;
   const strategy = options.strategy || 'last_write_wins';
 
+  const conflictsBefore = pool.getConflicts().length;
+
   try {
     const entry = pool.write(agentId, namespace, key, value, {
       expectedVersion,
@@ -152,6 +154,9 @@ export function memoryWriteCommand(
       `Wrote [${pc.bold(namespace + '/' + key)}] v${entry.version} by ${pc.magenta('@' + agentId)}`
     );
   } catch (err: any) {
+    if (pool.getConflicts().length > conflictsBefore) {
+      vault.writeSharedMemory(pool.exportData());
+    }
     logger.error(`Write failed: ${err.message}`);
   }
 }

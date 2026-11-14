@@ -6,7 +6,9 @@ import os from 'node:os';
 import { OpenCodeAdapter } from '../src/adapters/opencode.js';
 import { AntigravityAdapter } from '../src/adapters/antigravity.js';
 import { ClaudeDesktopAdapter } from '../src/adapters/claude_desktop.js';
+import { ClaudeCodeAdapter } from '../src/adapters/claude_code.js';
 import { CursorAdapter } from '../src/adapters/cursor.js';
+import { WindsurfAdapter } from '../src/adapters/windsurf.js';
 import { CanonicalMcpServer } from '../src/core/types.js';
 
 test('Adapters - Translation and merging', async (t) => {
@@ -122,10 +124,93 @@ test('Adapters - Translation and merging', async (t) => {
     assert.equal(readServers.rea.command, 'npx');
     assert.deepEqual(readServers.rea.args, ['-y', 'rea-agents@4.0.1', 'mcp']);
 
-    adapter.writeSkills([{ name: 'test-skill', content: '# Test Skill' }], { backup: false });
+    adapter.writeSkills(
+      [
+        {
+          name: 'test-skill',
+          content: '# Test Skill',
+          files: { 'scripts/helper.sh': '#!/bin/sh\necho ok\n' },
+        },
+      ],
+      { backup: false }
+    );
+    // Simulate OS junk file inside skill folder
+    fs.writeFileSync(path.join(fakeSkillsDir, 'test-skill', '.DS_Store'), '\x00\x01\x02');
+
     const readSkills = adapter.readSkills();
     assert.equal(readSkills.length, 1);
     assert.equal(readSkills[0].name, 'test-skill');
+    assert.equal(readSkills[0].files?.['scripts/helper.sh'], '#!/bin/sh\necho ok\n');
+    assert.equal(readSkills[0].files?.['.DS_Store'], undefined);
+  });
+
+  await t.test('Cursor, Windsurf, and ClaudeCode adapters preserve remote MCP URLs', () => {
+    const remoteServers: Record<string, CanonicalMcpServer> = {
+      remoteDocs: {
+        name: 'remoteDocs',
+        type: 'remote',
+        url: 'https://mcp.example.com/sse',
+        headers: { Authorization: 'Bearer tok' },
+        enabled: true,
+      },
+    };
+
+    const cursor = new CursorAdapter();
+    const cursorCfg = path.join(tmpDir, 'cursor_mcp.json');
+    (cursor as any).getConfigPath = () => cursorCfg;
+    cursor.writeMcpServers(remoteServers, { backup: false, merge: false });
+    const cursorRead = cursor.readMcpServers();
+    assert.equal(cursorRead.remoteDocs.type, 'remote');
+    assert.equal(cursorRead.remoteDocs.url, 'https://mcp.example.com/sse');
+    assert.equal(cursorRead.remoteDocs.command, undefined);
+
+    const windsurf = new WindsurfAdapter();
+    const windsurfCfg = path.join(tmpDir, 'windsurf_mcp.json');
+    (windsurf as any).getConfigPath = () => windsurfCfg;
+    windsurf.writeMcpServers(remoteServers, { backup: false, merge: false });
+    const windsurfRead = windsurf.readMcpServers();
+    assert.equal(windsurfRead.remoteDocs.type, 'remote');
+    assert.equal(windsurfRead.remoteDocs.url, 'https://mcp.example.com/sse');
+    assert.equal(windsurfRead.remoteDocs.command, undefined);
+
+    const claudeCode = new ClaudeCodeAdapter();
+    const claudeCodeCfg = path.join(tmpDir, 'claude_code_mcp.json');
+    const claudeCodeSkills = path.join(tmpDir, 'claude_code_skills');
+    (claudeCode as any).getConfigPath = () => claudeCodeCfg;
+    (claudeCode as any).getSkillsPath = () => claudeCodeSkills;
+    claudeCode.writeMcpServers(remoteServers, { backup: false, merge: false });
+    const claudeRead = claudeCode.readMcpServers();
+    assert.equal(claudeRead.remoteDocs.type, 'remote');
+    assert.equal(claudeRead.remoteDocs.url, 'https://mcp.example.com/sse');
+
+    claudeCode.writeSkills(
+      [{ name: 'cc-skill', content: '# CC', files: { 'ref.md': 'Reference' } }],
+      { backup: false }
+    );
+    const ccSkills = claudeCode.readSkills();
+    assert.equal(ccSkills[0].files?.['ref.md'], 'Reference');
+  });
+
+  await t.test('WindsurfAdapter rule read/write round-trip is idempotent', () => {
+    const windsurf = new WindsurfAdapter();
+    const rulesFile = path.join(tmpDir, 'global_rules.md');
+    (windsurf as any).getRulesPath = () => rulesFile;
+
+    const initialRules = [
+      { name: 'typescript-style', content: 'Prefer strict types.\n\n---\n\nKeep functions pure.' },
+      { name: 'testing-policy', content: 'Always run npm test.' },
+    ];
+
+    windsurf.writeRules(initialRules, { backup: false });
+    const firstPass = fs.readFileSync(rulesFile, 'utf8');
+
+    const exported = windsurf.readRules();
+    assert.deepEqual(exported, initialRules);
+
+    // Second round-trip must produce identical content without wrapping or duplicating
+    windsurf.writeRules(exported, { backup: false });
+    const secondPass = fs.readFileSync(rulesFile, 'utf8');
+    assert.equal(secondPass, firstPass);
   });
 
   // Clean up

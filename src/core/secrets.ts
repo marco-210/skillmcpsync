@@ -116,10 +116,20 @@ export class SecretManager {
           // Construct variable name: e.g. GITHUB_TOKEN or SERVER_NAME_API_KEY
           let varName = keyPath
             .toUpperCase()
-            .replace(/[^A-Z0-9_]/g, '_');
+            .replace(/[^A-Z0-9_]/g, '_')
+            .replace(/^_+|_+$/g, '');
+          if (!varName) {
+            varName = 'SECRET';
+          }
 
-          if (serverName && !varName.startsWith(serverName.toUpperCase())) {
-            varName = `${serverName.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}_${varName}`;
+          if (serverName) {
+            const sanitizedServer = serverName
+              .toUpperCase()
+              .replace(/[^A-Z0-9_]/g, '_')
+              .replace(/^_+|_+$/g, '');
+            if (sanitizedServer && !varName.startsWith(sanitizedServer)) {
+              varName = `${sanitizedServer}_${varName}`;
+            }
           }
 
           extractedSecrets[varName] = val;
@@ -176,5 +186,52 @@ export class SecretManager {
    */
   getMissingEnvVars(requiredVars: string[]): string[] {
     return requiredVars.filter((v) => !this.getEnv(v));
+  }
+
+  /**
+   * Safely appends newly extracted secrets into an .env file without false
+   * substring collisions (e.g. API_KEY vs OTHER_API_KEY).
+   */
+  saveSecretsToEnvFile(secrets: Record<string, string>, envFilePath: string): void {
+    if (Object.keys(secrets).length === 0) return;
+
+    const parentDir = path.dirname(envFilePath);
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
+
+    let envContent = '';
+    if (fs.existsSync(envFilePath)) {
+      envContent = fs.readFileSync(envFilePath, 'utf8');
+    }
+
+    const existingKeys = new Set<string>();
+    for (const line of envContent.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx !== -1) {
+        existingKeys.add(trimmed.slice(0, eqIdx).trim());
+      }
+    }
+
+    if (envContent.length > 0 && !envContent.endsWith('\n')) {
+      envContent += '\n';
+    }
+
+    let changed = false;
+    for (const [key, val] of Object.entries(secrets)) {
+      if (!existingKeys.has(key)) {
+        const escaped = val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        envContent += `${key}="${escaped}"\n`;
+        existingKeys.add(key);
+        this.localEnv[key] = val;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      fs.writeFileSync(envFilePath, envContent, 'utf8');
+    }
   }
 }

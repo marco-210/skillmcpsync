@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { SecretManager } from '../src/core/secrets.js';
 
 test('SecretManager - placeholder replacement and tokenization', async (t) => {
@@ -54,5 +57,41 @@ test('SecretManager - placeholder replacement and tokenization', async (t) => {
 
     const placeholders = sm.findPlaceholders(data);
     assert.deepEqual(placeholders, ['VAR_ONE', 'VAR_TWO']);
+  });
+
+  await t.test('avoids double prefixing when server name has hyphens', () => {
+    const sm = new SecretManager();
+    const { tokenized, extractedSecrets } = sm.tokenizeObject(
+      {
+        env: {
+          BRAVE_SEARCH_API_KEY: 'BSA_secret_token_value_12345',
+        },
+      },
+      'brave-search'
+    );
+
+    assert.equal(tokenized.env.BRAVE_SEARCH_API_KEY, '${BRAVE_SEARCH_API_KEY}');
+    assert.equal(extractedSecrets.BRAVE_SEARCH_API_KEY, 'BSA_secret_token_value_12345');
+  });
+
+  await t.test('saveSecretsToEnvFile matches exact keys rather than substrings', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secrets-env-'));
+    const envPath = path.join(tmpDir, '.env');
+    fs.writeFileSync(envPath, 'OTHER_API_KEY="existing_val"', 'utf8'); // note: no trailing newline
+
+    const sm = new SecretManager(envPath);
+    sm.saveSecretsToEnvFile(
+      {
+        API_KEY: 'new_root_key',
+        OTHER_API_KEY: 'should_not_overwrite',
+      },
+      envPath
+    );
+
+    const written = fs.readFileSync(envPath, 'utf8');
+    assert.match(written, /^OTHER_API_KEY="existing_val"$/m);
+    assert.match(written, /^API_KEY="new_root_key"$/m);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

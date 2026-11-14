@@ -126,7 +126,7 @@ export class ProjectMemoryManager {
     // Insert into Episodic section
     const marker = '<!-- EPISODIC_LOG_START -->';
     if (content.includes(marker)) {
-      content = content.replace(marker, `${marker}\n${entry}`);
+      content = content.replace(marker, () => `${marker}\n${entry}`);
     } else {
       content += `\n\n## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)\n${entry}`;
     }
@@ -134,7 +134,7 @@ export class ProjectMemoryManager {
     // Update Last Modified timestamp
     content = content.replace(
       /> \*\*最後更新時間 Last Updated\*\*: `[^`]*`/,
-      `> **最後更新時間 Last Updated**: \`${new Date().toISOString()}\``
+      () => `> **最後更新時間 Last Updated**: \`${new Date().toISOString()}\``
     );
 
     fs.writeFileSync(this.memoryFilePath, content, 'utf8');
@@ -158,7 +158,7 @@ export class ProjectMemoryManager {
     const [startTag, endTag] = sectorMarkers[sector];
     if (content.includes(startTag) && content.includes(endTag)) {
       const regex = new RegExp(`${startTag}[\\s\\S]*?${endTag}`);
-      content = content.replace(regex, `${startTag}\n${newContent}\n${endTag}`);
+      content = content.replace(regex, () => `${startTag}\n${newContent}\n${endTag}`);
       fs.writeFileSync(this.memoryFilePath, content, 'utf8');
     }
   }
@@ -189,11 +189,15 @@ export class ProjectMemoryManager {
       fs.mkdirSync(cursorRulesDir, { recursive: true });
     }
     const mdcPath = path.join(cursorRulesDir, 'agent-memory.mdc');
-    fs.writeFileSync(
-      mdcPath,
-      `---\ndescription: Mandatory instruction to read AGENT_MEMORY.md before working\nglobs: *\n---\n\n${MANDATORY_AGENT_RULE}\n`,
-      'utf8'
-    );
+    if (fs.existsSync(mdcPath)) {
+      this.appendRuleToFile(mdcPath, '.cursor/rules/agent-memory.mdc');
+    } else {
+      fs.writeFileSync(
+        mdcPath,
+        `---\ndescription: Mandatory instruction to read AGENT_MEMORY.md before working\nglobs: *\n---\n\n${MANDATORY_AGENT_RULE}\n`,
+        'utf8'
+      );
+    }
     injected.push('.cursor/rules/agent-memory.mdc');
 
     // 3. .windsurfrules (for Windsurf / Codeium)
@@ -207,7 +211,7 @@ export class ProjectMemoryManager {
       fs.mkdirSync(opencodeRulesDir, { recursive: true });
     }
     const opencodeRuleFile = path.join(opencodeRulesDir, 'agent_memory.md');
-    fs.writeFileSync(opencodeRuleFile, `${MANDATORY_AGENT_RULE}\n`, 'utf8');
+    this.appendRuleToFile(opencodeRuleFile, '.opencode/rules/agent_memory.md');
     injected.push('.opencode/rules/agent_memory.md');
 
     return { injected };
@@ -250,11 +254,15 @@ export class ProjectMemoryManager {
       fs.mkdirSync(cursorRulesDir, { recursive: true });
     }
     const mdcPath = path.join(cursorRulesDir, 'agent-memory.mdc');
-    fs.writeFileSync(
-      mdcPath,
-      `---\ndescription: ${projectName} Agent Pre-Task Retrieval & Post-Decision Directive\nglobs: *\n---\n\n${directive}\n`,
-      'utf8'
-    );
+    if (fs.existsSync(mdcPath)) {
+      appendProjectRule(mdcPath);
+    } else {
+      fs.writeFileSync(
+        mdcPath,
+        `---\ndescription: ${projectName} Agent Pre-Task Retrieval & Post-Decision Directive\nglobs: *\n---\n\n${directive}\n`,
+        'utf8'
+      );
+    }
     injected.push('.cursor/rules/agent-memory.mdc');
 
     // .windsurfrules
@@ -267,7 +275,7 @@ export class ProjectMemoryManager {
     if (!fs.existsSync(opencodeDir)) {
       fs.mkdirSync(opencodeDir, { recursive: true });
     }
-    fs.writeFileSync(path.join(opencodeDir, 'agent_memory.md'), `${directive}\n`, 'utf8');
+    appendProjectRule(path.join(opencodeDir, 'agent_memory.md'));
     injected.push('.opencode/rules/agent_memory.md');
 
     // If AGENT_MEMORY.md exists, prepend/update it
@@ -276,7 +284,7 @@ export class ProjectMemoryManager {
       if (!content.includes(`${projectName} Agent Directive`)) {
         content = content.replace(
           '# 🧠 Project Agent Memory:',
-          `${directive}\n\n---\n\n# 🧠 Project Agent Memory:`
+          () => `${directive}\n\n---\n\n# 🧠 Project Agent Memory:`
         );
         fs.writeFileSync(this.memoryFilePath, content, 'utf8');
       }

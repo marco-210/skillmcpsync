@@ -3,23 +3,22 @@
  */
 
 export function stripJsonComments(jsonString: string): string {
-  // Remove single line comments // ... and multi-line comments /* ... */
-  // while preserving strings containing // or /*
+  // 1. Remove single-line (// ...) and multi-line (/* ... */) comments
+  // while preserving double-quoted JSON strings containing // or /*
   let insideString = false;
-  let stringQuote = '';
   let isEscaped = false;
-  let result = '';
+  let withoutComments = '';
 
   for (let i = 0; i < jsonString.length; i++) {
     const char = jsonString[i];
     const nextChar = jsonString[i + 1];
 
     if (insideString) {
-      result += char;
+      withoutComments += char;
       if (char === '\\' && !isEscaped) {
         isEscaped = true;
       } else {
-        if (char === stringQuote && !isEscaped) {
+        if (char === '"' && !isEscaped) {
           insideString = false;
         }
         isEscaped = false;
@@ -27,16 +26,15 @@ export function stripJsonComments(jsonString: string): string {
       continue;
     }
 
-    if (char === '"' || char === "'") {
+    if (char === '"') {
       insideString = true;
-      stringQuote = char;
-      result += char;
+      withoutComments += char;
       continue;
     }
 
     // Check for comments
     if (char === '/' && nextChar === '/') {
-      // Single line comment: skip until newline
+      // Single-line comment: skip until newline
       const newlineIndex = jsonString.indexOf('\n', i + 2);
       if (newlineIndex === -1) {
         break;
@@ -55,11 +53,48 @@ export function stripJsonComments(jsonString: string): string {
       continue;
     }
 
-    result += char;
+    withoutComments += char;
   }
 
-  // Remove trailing commas before closing braces/brackets
-  result = result.replace(/,(\s*[\]}])/g, '$1');
+  // 2. Remove trailing commas before closing braces/brackets ONLY outside JSON strings
+  insideString = false;
+  isEscaped = false;
+  let result = '';
+
+  for (let i = 0; i < withoutComments.length; i++) {
+    const char = withoutComments[i];
+
+    if (insideString) {
+      result += char;
+      if (char === '\\' && !isEscaped) {
+        isEscaped = true;
+      } else {
+        if (char === '"' && !isEscaped) {
+          insideString = false;
+        }
+        isEscaped = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      insideString = true;
+      result += char;
+      continue;
+    }
+
+    if (char === ',') {
+      let j = i + 1;
+      while (j < withoutComments.length && /\s/.test(withoutComments[j])) {
+        j++;
+      }
+      if (withoutComments[j] === ']' || withoutComments[j] === '}') {
+        continue;
+      }
+    }
+
+    result += char;
+  }
 
   return result;
 }
