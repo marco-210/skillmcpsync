@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { loadConfig } from '../core/config.js';
 import { VaultManager } from '../core/vault.js';
+import { SkillHub } from '../core/skill_hub.js';
+import { SecretManager } from '../core/secrets.js';
 import { AccessControl, SharedMemoryPool, Blackboard } from '../core/memory.js';
 import { AdapterRegistry } from '../adapters/registry.js';
 import { CanonicalMcpServer, CanonicalSkill } from '../core/types.js';
@@ -265,7 +267,6 @@ export class SyncManager {
     const startTime = Date.now();
     const errors: string[] = [];
     const remoteNodes = options.remoteNodes || [];
-    const namespaceDuplicates = options.namespaceDuplicates ?? true;
 
     // Critical section file path for local synchronization
     const lockTarget = path.join(this.vaultPath, 'mcp-servers.json');
@@ -278,22 +279,54 @@ export class SyncManager {
         const { servers, tools, skills } = await this.introspectAll(remoteNodes);
 
         // 2. Reconciliation & Deduplication
+        const effectiveNamespaceDuplicates =
+          options.namespaceDuplicates ?? remoteNodes.some((n) => n.enabled);
         const { reconciledTools, reconciledSkills, namespacedAliases, conflictCount } =
-          this.reconcileAndDedup(tools, skills, namespaceDuplicates);
+          this.reconcileAndDedup(tools, skills, effectiveNamespaceDuplicates);
+
+        let finalSkills: CanonicalSkill[] = reconciledSkills;
 
         if (!options.dryRun) {
-          // 3. Write Reconciled MCP Servers & Skills to Local Vault
-          this.vault.writeMcpServers(servers);
-          this.vault.writeSkills(reconciledSkills);
+          const config = loadConfig();
+          const secretManager = new SecretManager(config.envFile);
+          const tokenizedServers: Record<string, CanonicalMcpServer> = {};
+          const extractedSecrets: Record<string, string> = {};
 
-          // 4. Propagate to ALL Local Installed Coding Agents
+          for (const [name, srv] of Object.entries(servers)) {
+            const { tokenized, extractedSecrets: srvSecrets } = secretManager.tokenizeObject(srv, name);
+            tokenizedServers[name] = tokenized;
+            Object.assign(extractedSecrets, srvSecrets);
+          }
+
+          if (Object.keys(extractedSecrets).length > 0) {
+            secretManager.saveSecretsToEnvFile(extractedSecrets, config.envFile);
+          }
+
+          // 3. Write Reconciled MCP Servers & Remote Skills, then Reconcile Canonical Skill Hub
+          this.vault.writeMcpServers(tokenizedServers);
+          if (reconciledSkills.length > 0) {
+            this.vault.writeSkills(reconciledSkills);
+          }
+
           const activeAdapters = AdapterRegistry.getAll().filter((a) => a.isInstalled());
+          const hub = new SkillHub(this.vaultPath, activeAdapters);
+          try {
+            const hubResult = hub.reconcile({
+              backup: config.autoBackup,
+              merge: true,
+            });
+            finalSkills = hubResult.skills;
+          } catch (err: any) {
+            errors.push(`SkillHub reconcile error: ${err.message}`);
+          }
+
+          this.vault.updateEnvTemplate(secretManager);
+          const resolvedServers = secretManager.resolveObject(tokenizedServers);
+
+          // 4. Propagate MCP Servers to ALL Local Installed Coding Agents
           for (const adapter of activeAdapters) {
             try {
-              if (adapter.writeSkills && reconciledSkills.length > 0) {
-                adapter.writeSkills(reconciledSkills, { merge: true });
-              }
-              adapter.writeMcpServers(servers, { merge: true });
+              adapter.writeMcpServers(resolvedServers, { merge: true });
             } catch (err: any) {
               errors.push(`Adapter '${adapter.name}' write error: ${err.message}`);
             }
@@ -303,7 +336,7 @@ export class SyncManager {
         // 5. Broadcast to Remote Nodes if configured
         let nodesUpdated: string[] = [];
         if (options.broadcastToRemote && remoteNodes.length > 0 && !options.dryRun) {
-          nodesUpdated = await this.broadcastToNodes(remoteNodes, reconciledSkills, servers);
+          nodesUpdated = await this.broadcastToNodes(remoteNodes, finalSkills, servers);
         }
 
         // 6. Synchronize Shared Memory Pool & Save MEMORY.md Report
@@ -327,7 +360,7 @@ export class SyncManager {
           const mdReport = blackboard.generateMarkdownReport({
             scratchpads: memData.scratchpads,
             mcpServers: Object.keys(servers),
-            skills: reconciledSkills.map((s) => s.name),
+            skills: finalSkills.map((s) => s.name),
           });
           memoryMarkdownContent = mdReport;
 
@@ -348,7 +381,7 @@ export class SyncManager {
           success: errors.length === 0,
           mcpServersDiscovered: Object.keys(servers).length,
           toolsAggregated: reconciledTools.length,
-          skillsSynced: reconciledSkills.length,
+          skillsSynced: finalSkills.length,
           memoryEntriesSynced: memoryCount,
           conflictsResolved: conflictCount,
           nodesUpdated,

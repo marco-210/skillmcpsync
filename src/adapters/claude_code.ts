@@ -1,10 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions } from './base.js';
 import { CanonicalMcpServer, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
+import {
+  ensureSkillFrontmatter,
+  readSkillsFromParentDir,
+  redirectSkillsDirToHub,
+  resolveSkillDirEntry,
+} from '../core/skill_hub.js';
 
 export class ClaudeCodeAdapter extends AgentAdapter {
   readonly id = 'claude_code';
@@ -29,6 +35,26 @@ export class ClaudeCodeAdapter extends AgentAdapter {
     return path.join(this.getClaudeDir(), 'skills');
   }
 
+  getPluginSkillsDirs(): string[] {
+    const pluginsRoot = path.join(this.getClaudeDir(), 'plugins');
+    const rootInfo = resolveSkillDirEntry(pluginsRoot);
+    if (!rootInfo.isDir || !rootInfo.realPath) return [];
+
+    const result: string[] = [];
+    try {
+      for (const entry of fs.readdirSync(rootInfo.realPath)) {
+        if (entry.startsWith('.')) continue;
+        const candidate = path.join(rootInfo.realPath, entry, 'skills');
+        if (resolveSkillDirEntry(candidate).isDir) {
+          result.push(candidate);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return result;
+  }
+
   isInstalled(): boolean {
     const claudeDir = this.getClaudeDir();
     const rootJson = path.join(os.homedir(), '.claude.json');
@@ -51,10 +77,9 @@ export class ClaudeCodeAdapter extends AgentAdapter {
       }
     }
 
-    if (installed && fs.existsSync(skillsPath)) {
+    if (installed) {
       try {
-        const entries = fs.readdirSync(skillsPath, { withFileTypes: true });
-        skillCount = entries.filter((e: fs.Dirent) => e.isDirectory()).length;
+        skillCount = this.readSkills().length;
       } catch {
         // ignore
       }
@@ -85,14 +110,18 @@ export class ClaudeCodeAdapter extends AgentAdapter {
     for (const [name, s] of Object.entries(mcpServers)) {
       if (typeof s !== 'object' || s === null) continue;
       const srv = s as Record<string, any>;
+      const url = srv.url || srv.serverUrl;
+      const isRemote = srv.type === 'remote' || srv.type === 'http' || srv.type === 'sse' || Boolean(url);
 
       result[name] = {
         name,
-        type: 'stdio',
+        type: isRemote ? 'remote' : 'stdio',
         command: srv.command,
-        args: Array.isArray(srv.args) ? srv.args : [],
+        args: Array.isArray(srv.args) ? srv.args : isRemote ? undefined : [],
+        url,
         env: srv.env,
-        enabled: true,
+        headers: srv.headers,
+        enabled: srv.enabled !== false,
       };
     }
 
@@ -125,11 +154,19 @@ export class ClaudeCodeAdapter extends AgentAdapter {
 
     for (const [name, s] of Object.entries(servers)) {
       if (s.enabled === false) continue;
-      mcpServers[name] = {
-        command: s.command || 'npx',
-        args: s.args || [],
-        ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
-      };
+      if (s.type === 'remote' || (s.url && !s.command)) {
+        mcpServers[name] = {
+          type: 'http',
+          url: s.url,
+          ...(s.headers ? { headers: s.headers } : {}),
+        };
+      } else {
+        mcpServers[name] = {
+          command: s.command || 'npx',
+          args: s.args || [],
+          ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
+        };
+      }
     }
 
     existingConfig[key] = mcpServers;
@@ -137,41 +174,28 @@ export class ClaudeCodeAdapter extends AgentAdapter {
   }
 
   readSkills(): CanonicalSkill[] {
-    const skillsPath = this.getSkillsPath();
-    if (!fs.existsSync(skillsPath)) return [];
-
-    const entries = fs.readdirSync(skillsPath, { withFileTypes: true });
-    const skills: CanonicalSkill[] = [];
-
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const skillName = entry.name;
-        const skillDir = path.join(skillsPath, skillName);
-        const skillMd = path.join(skillDir, 'SKILL.md');
-
-        let content = '';
-        if (fs.existsSync(skillMd)) {
-          content = fs.readFileSync(skillMd, 'utf8');
-        }
-
-        skills.push({
-          name: skillName,
-          content,
-        });
-      }
-    }
-
-    return skills;
+    return readSkillsFromParentDir(this.getSkillsPath());
   }
 
   writeSkills(skills: CanonicalSkill[], options: WriteOptions = {}): void {
     const skillsPath = this.getSkillsPath();
+    const parentInfo = resolveSkillDirEntry(skillsPath);
+    if (parentInfo.isBrokenSymlink) {
+      fs.unlinkSync(skillsPath);
+    }
     if (!fs.existsSync(skillsPath)) {
       fs.mkdirSync(skillsPath, { recursive: true });
     }
 
     for (const skill of skills) {
       const skillDir = path.join(skillsPath, skill.name);
+      const entryInfo = resolveSkillDirEntry(skillDir);
+      if (entryInfo.isDir && entryInfo.isSymlink) {
+        continue;
+      }
+      if (entryInfo.isBrokenSymlink) {
+        fs.unlinkSync(skillDir);
+      }
       if (!fs.existsSync(skillDir)) {
         fs.mkdirSync(skillDir, { recursive: true });
       }
@@ -180,7 +204,36 @@ export class ClaudeCodeAdapter extends AgentAdapter {
       if (options.backup && fs.existsSync(skillMd)) {
         createBackup(skillMd);
       }
-      fs.writeFileSync(skillMd, skill.content || '', 'utf8');
+      fs.writeFileSync(
+        skillMd,
+        ensureSkillFrontmatter(skill.name, skill.content || '', skill.description),
+        'utf8'
+      );
+
+      if (skill.files) {
+        const resolvedBase = path.resolve(skillDir) + path.sep;
+        for (const [relPath, content] of Object.entries(skill.files)) {
+          const fullPath = path.resolve(skillDir, relPath);
+          if (!fullPath.startsWith(resolvedBase)) continue;
+          const parent = path.dirname(fullPath);
+          if (!fs.existsSync(parent)) {
+            fs.mkdirSync(parent, { recursive: true });
+          }
+          fs.writeFileSync(fullPath, content, 'utf8');
+        }
+      }
     }
+  }
+
+  syncSkillHub(
+    hubSkillsDir: string,
+    _skills: CanonicalSkill[],
+    _context: SkillHubSyncContext
+  ): SkillHubSyncAdapterResult {
+    const target = this.getSkillsPath();
+    const redirected = redirectSkillsDirToHub(target, hubSkillsDir);
+    return {
+      redirectedPaths: redirected ? [target] : [],
+    };
   }
 }

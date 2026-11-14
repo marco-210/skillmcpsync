@@ -1,7 +1,27 @@
+# 🎯 skillmcpsync 專案 Agent 開工核心準則 (skillmcpsync Agent Directive)
+> ⚠️ **所有 Agent (OpenCode / Claude / Cursor / Windsurf) 必讀核心約束：**
+> 1. **產品設計與技術方案先行**：
+>    - 任何新功能必須先進行產品設計思考，評估是否需要構建 Demo 原型。
+>    - 正式編碼前，產出結構清晰的技術方案檔案 (`TECH_PROPOSAL.txt` 或 `<feature>_proposal.txt`)。
+> 2. **每次開工前，優先查閱專案記憶庫**：
+>    - 閱讀 `AGENT_MEMORY.md` 與 shared memory：掌握架構約定、技術棧規範、過往失敗方案與踩坑記錄。
+> 3. **改動前編寫測試與 AI 自主重複測試**：
+>    - 每次修改功能前，必須先編寫或更新相關測試用例。
+>    - 程式碼實作完成後，AI 必須自主重複運行測試指令，確保 100% 通過無回歸後方可交付，並準備人工驗證步驟。
+> 4. **Git 工具與版本回溯規範 (Git Tools & Version Rollback)**：
+>    - **每次改動必須 Git Commit**：每完成一個獨立功能或 Bug 修復，必須立即執行清楚語意的 `git commit`。
+>    - **便利隨時回溯歷史版本 (Convenience to Check Back Versions)**：確保使用者與 Agent 可隨時利用 `git log`、`git diff` 檢視歷史變更，並在需要時透過 `git checkout / restore` 安全回退版本。
+> 5. **重要決策自動記入歷程時間軸**：
+>    - 每完成一輪重要決策、找到 bug 根因、確認架構選擇，自動寫入 `AGENT_MEMORY.md`（標記來源 Agent）。
+> 6. **長期高價值原則**：
+>    - 不要記瑣碎對話，只存長期有用知識。
+
+---
+
 # 🧠 Project Agent Memory: skillmcpsync
 
 > **專案名稱 Project**: `skillmcpsync`  
-> **最後更新時間 Last Updated**: `2026-10-26T10:55:30.000Z`  
+> **最後更新時間 Last Updated**: `2026-11-13T18:19:00.000Z`  
 > **適用 Agents**: OpenCode, Claude Desktop, Claude Code, Cursor, Windsurf, Copilot
 
 ---
@@ -14,6 +34,22 @@
 
 ## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)
 <!-- EPISODIC_LOG_START -->
+### 🔹 [2026-11-14T15:28:30.000Z] @Antigravity
+- **Summary**: Replaced lossy N×M UTF-8 skill copy sync with a Canonical Skill Hub (`~/AgentHub/skills`) + native directory symlinks, official JSON skill manifests, and progressive-disclosure Cursor/Windsurf skill bridges
+  - **Files Touched**: `skill_hub_sync_proposal.txt`, `src/core/skill_hub.ts`, `src/core/vault.ts`, `src/adapters/{base,antigravity,claude_code,opencode,cursor,windsurf}.ts`, `src/commands/{export,apply,skill,status}.ts`, `src/sync/sync_manager.ts`, `src/index.ts`, `macos/AgentHub/DaemonClient.swift`, `test/skill_hub.test.ts`
+  - **Key Decisions**:
+    - Diagnosed 6 root causes of skill sync failures: wrong Antigravity global discovery root (`~/.gemini/antigravity/skills` instead of `~/.gemini/config/`), unscanned plugin skills (`~/.gemini/config/plugins/*/skills` including `pstack`), broken symlink poisoning (`0`-byte overwrite of `animate-css/SKILL.md` + `mkdirSync` `EEXIST`), `Dirent.isDirectory()` ignoring valid symlinks, un-normalized `SKILL.md` YAML frontmatter, and missing Cursor/Windsurf bridges.
+    - Consolidated all standalone skills as real directories and plugin skills as read-only symlinks inside `~/AgentHub/skills`, preserving binary assets and `chmod +x` executable scripts via `fs.cpSync(..., { dereference: true })` and auto-healing `0`-byte `SKILL.md` files.
+    - Directed Claude Code (`~/.claude/skills`), OpenCode (`~/.config/opencode/skills` + `opencode.json` `skills.paths`), and `.agents` (`~/.agents/skills`) directly to `~/AgentHub/skills` for 0 ms real-time sync; registered `~/.gemini/config/skills.json` with plugin `exclude` lists so Antigravity avoids duplicate-name collisions; added `agenthub-skills.mdc` and delimited `global_rules.md` catalog bridges for Cursor and Windsurf.
+    - Scoped `SecretManager.findPlaceholders` strictly to MCP server configs so JS/Bash `${...}` template literals inside skill scripts never pollute `env.template` or emit false missing-env warnings.
+### 🔹 [2026-11-13T18:19:00.000Z] @Antigravity
+- **Summary**: Completed full-repository bug scan and fixed bugs across TypeScript CLI/Core/Adapters/Sync/Daemon, macOS SwiftUI app, DMG bundler, and product website
+  - **Files Touched**: `src/adapters/{claude_code,claude_desktop,cursor,windsurf,antigravity,opencode}.ts`, `src/utils/json.ts`, `src/core/{memory,project_memory,secrets,vault,config}.ts`, `src/commands/{memory,export,diff,skill}.ts`, `src/sync/{discovery,file_lock,sync_manager,daemon}.ts`, `src/{index,bin}.ts`, `tsup.config.ts`, `build_dmg.sh`, `macos/AgentHub/{AgentHubApp,DaemonClient,Views}.swift`, `site/app.js`, `test/*.test.ts`
+  - **Key Decisions**:
+    - Restored accidentally deleted `claude_code.ts` and `claude_desktop.ts`, added remote MCP URL support across Cursor/Windsurf/ClaudeCode, made `WindsurfAdapter` rule sync idempotent, and guarded skill subfile collection/writes against `.DS_Store` and path traversal.
+    - Fixed `stripJsonComments` so trailing commas are stripped only outside double-quoted strings; preserved private `scratchpads` in `SharedMemoryPool` import/export; granted `system` ACL permissions; prevented `ProjectMemoryManager` and `DaemonClient.swift` from overwriting or duplicating agent rules.
+    - Eliminated shell command injection in `DiscoveryEngine.checkServerHealth` via `spawnSync`, added `/api/introspect` and crash-safe JSON/ACL error handling in `SyncDaemon`, integrated `SecretManager` tokenization/resolution in `SyncManager`, and isolated `test/sync_manager.test.ts` from host `~/.config` files.
+    - Fixed `tsup.config.ts` (`noExternal` + `createRequire` shim) and `build_dmg.sh` self-copy failure for standalone macOS app bundling; fixed SwiftUI `AgentHubApp` toast observation, `MemoryView` `List`-in-`ScrollView` collapse, `shared-memory.json` path/timestamp parsing, canonical `AgentHub` MCP priority, TCC-safe Terminal launch, and hardcoded `/Users/marco` paths.
 ### 🔹 [2026-10-26T12:50:00.000Z] @Antigravity
 - **Summary**: Embedded Git tools & version rollback protocol into Master Prompt Template and Project Directives
   - **Files Touched**: `src/core/prompt_template.ts`, `src/core/project_memory.ts`, `test/prompt_template.test.ts`, `macos/AgentHub/Localization.swift`, `macos/AgentHub/DaemonClient.swift`, `macos/AgentHub/Views.swift`
@@ -63,5 +99,10 @@
 ## 🔍 4. Reflective Notes & Known Issues (反思與已知問題)
 <!-- REFLECTIVE_START -->
 - **已知問題與待辦事項**: 
-- **已踩過的坑 (Avoid Past Mistakes)**: 
+- **已踩過的坑 (Avoid Past Mistakes)**:
+  - 不要在 JSONC 字串外直接用全域正则 `replace(/,(\s*[\]}])/g, '$1')`，否則會破壞字串內的 `,}` 或 `,]`。
+  - 在 macOS SwiftUI 的 `ScrollView` 內不可直接嵌套無固定高度的 `List`，否則列表高度會摺疊為 0（應改用 `LazyVStack` + `ForEach`）。
+  - 測試 `sync_all_resources` 時務必隔離 `AdapterRegistry.getAll` 與 `XDG_CONFIG_HOME`，避免測試覆寫本機真實 Agent 設定。
+  - 不要對目錄項目只呼叫 `Dirent.isDirectory()` 或只用 `fs.existsSync()` 判斷符號連結（斷裂 symlink 會讓 `existsSync` 回傳 `false`，隨後的 `mkdirSync` 會拋出 `EEXIST`）；務必使用 `resolveSkillDirEntry` (`lstatSync` + `statSync`)。
+  - 不要將 `skills` 內容傳入 `SecretManager.findPlaceholders` 或 `resolveObject`，否則技能腳本內的 JS/Shell `${...}` 模板語法會被誤判為環境變數佔位符。
 <!-- REFLECTIVE_END -->

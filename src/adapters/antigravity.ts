@@ -1,10 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions } from './base.js';
 import { CanonicalMcpServer, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
+import {
+  ensureSkillFrontmatter,
+  readSkillDirectory,
+  redirectSkillsDirToHub,
+  resolveSkillDirEntry,
+} from '../core/skill_hub.js';
 
 /**
  * Adapter for Antigravity (Google / Gemini coding agent).
@@ -29,6 +35,38 @@ export class AntigravityAdapter extends AgentAdapter {
 
   getSharedSkillsPath(): string {
     return path.join(os.homedir(), '.agents', 'skills');
+  }
+
+  getSkillsManifestPath(): string {
+    return path.join(this.getGeminiDir(), 'config', 'skills.json');
+  }
+
+  getLegacySkillPaths(): string[] {
+    return [
+      this.getSkillsPath(),
+      this.getSharedSkillsPath(),
+      path.join(this.getGeminiDir(), 'skills'),
+    ];
+  }
+
+  getPluginSkillsDirs(): string[] {
+    const pluginsRoot = path.join(this.getGeminiDir(), 'config', 'plugins');
+    const rootInfo = resolveSkillDirEntry(pluginsRoot);
+    if (!rootInfo.isDir || !rootInfo.realPath) return [];
+
+    const dirs: string[] = [];
+    try {
+      for (const entry of fs.readdirSync(rootInfo.realPath)) {
+        if (entry.startsWith('.')) continue;
+        const candidate = path.join(rootInfo.realPath, entry, 'skills');
+        if (resolveSkillDirEntry(candidate).isDir) {
+          dirs.push(candidate);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return dirs;
   }
 
   isInstalled(): boolean {
@@ -179,47 +217,60 @@ export class AntigravityAdapter extends AgentAdapter {
     const skills: CanonicalSkill[] = [];
     const seen = new Set<string>();
 
-    const checkDirs = [
-      this.getSkillsPath(),
-      this.getSharedSkillsPath(),
-      path.join(this.getGeminiDir(), 'skills'),
-    ];
-
-    for (const dir of checkDirs) {
-      if (!fs.existsSync(dir)) continue;
+    const scanDir = (dir: string, excludedPatterns: string[] = []) => {
+      const dirInfo = resolveSkillDirEntry(dir);
+      if (!dirInfo.isDir) return;
+      let entries: string[];
       try {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          if ((entry.isDirectory() || entry.isSymbolicLink()) && !seen.has(entry.name)) {
-            const skillName = entry.name;
-            const skillDir = path.join(dir, skillName);
-            const skillMd = path.join(skillDir, 'SKILL.md');
+        entries = fs.readdirSync(dir);
+      } catch {
+        return;
+      }
+      for (const name of entries.sort()) {
+        if (name.startsWith('.') || seen.has(name)) continue;
+        if (excludedPatterns.some((pat) => pat === name || new RegExp(`^${pat}$`).test(name))) {
+          continue;
+        }
+        const parsed = readSkillDirectory(path.join(dir, name), name);
+        if (parsed) {
+          seen.add(name);
+          skills.push(parsed);
+        }
+      }
+    };
 
-            let content = '';
-            if (fs.existsSync(skillMd)) {
-              content = fs.readFileSync(skillMd, 'utf8');
-            } else if (fs.existsSync(skillDir)) {
-              try {
-                const sub = fs.readdirSync(skillDir);
-                const md = sub.find((f: string) => f.endsWith('.md'));
-                if (md) {
-                  content = fs.readFileSync(path.join(skillDir, md), 'utf8');
-                }
-              } catch {
-                // ignore
-              }
-            }
-
-            seen.add(skillName);
-            skills.push({
-              name: skillName,
-              content,
-            });
-          }
+    // 1. Official ~/.gemini/config/skills.json entries
+    const manifestPath = this.getSkillsManifestPath();
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const raw = fs.readFileSync(manifestPath, 'utf8');
+        const manifest = parseJsonSafe<{
+          entries?: Array<{ path?: string; exclude?: string[] }>;
+        }>(raw, {});
+        for (const entry of manifest.entries || []) {
+          if (!entry?.path) continue;
+          const resolvedPath = entry.path.startsWith('~/')
+            ? path.join(os.homedir(), entry.path.slice(2))
+            : entry.path;
+          scanDir(resolvedPath, Array.isArray(entry.exclude) ? entry.exclude : []);
         }
       } catch {
         // ignore
       }
+    }
+
+    // 2. Active Antigravity plugins (~/.gemini/config/plugins/*/skills)
+    for (const pluginSkillsDir of this.getPluginSkillsDirs()) {
+      scanDir(pluginSkillsDir);
+    }
+
+    // 3. Direct & legacy skill directories
+    const checkDirs = [
+      path.join(this.getGeminiDir(), 'config', 'skills'),
+      ...this.getLegacySkillPaths(),
+    ];
+    for (const dir of checkDirs) {
+      scanDir(dir);
     }
 
     return skills;
@@ -229,6 +280,10 @@ export class AntigravityAdapter extends AgentAdapter {
     const targets = [this.getSkillsPath(), this.getSharedSkillsPath()];
 
     for (const targetDir of targets) {
+      const parentInfo = resolveSkillDirEntry(targetDir);
+      if (parentInfo.isBrokenSymlink) {
+        fs.unlinkSync(targetDir);
+      }
       if (!fs.existsSync(targetDir)) {
         try {
           fs.mkdirSync(targetDir, { recursive: true });
@@ -239,6 +294,13 @@ export class AntigravityAdapter extends AgentAdapter {
 
       for (const skill of skills) {
         const skillDir = path.join(targetDir, skill.name);
+        const entryInfo = resolveSkillDirEntry(skillDir);
+        if (entryInfo.isDir && entryInfo.isSymlink) {
+          continue;
+        }
+        if (entryInfo.isBrokenSymlink) {
+          fs.unlinkSync(skillDir);
+        }
         if (!fs.existsSync(skillDir)) {
           fs.mkdirSync(skillDir, { recursive: true });
         }
@@ -247,11 +309,17 @@ export class AntigravityAdapter extends AgentAdapter {
         if (options.backup && fs.existsSync(skillMd)) {
           createBackup(skillMd);
         }
-        fs.writeFileSync(skillMd, skill.content || `# ${skill.name}\n`, 'utf8');
+        fs.writeFileSync(
+          skillMd,
+          ensureSkillFrontmatter(skill.name, skill.content || `# ${skill.name}\n`, skill.description),
+          'utf8'
+        );
 
         if (skill.files) {
+          const resolvedBase = path.resolve(skillDir) + path.sep;
           for (const [relPath, content] of Object.entries(skill.files)) {
-            const fullPath = path.join(skillDir, relPath);
+            const fullPath = path.resolve(skillDir, relPath);
+            if (!fullPath.startsWith(resolvedBase)) continue;
             const parent = path.dirname(fullPath);
             if (!fs.existsSync(parent)) {
               fs.mkdirSync(parent, { recursive: true });
@@ -261,5 +329,60 @@ export class AntigravityAdapter extends AgentAdapter {
         }
       }
     }
+  }
+
+  syncSkillHub(
+    hubSkillsDir: string,
+    _skills: CanonicalSkill[],
+    context: SkillHubSyncContext
+  ): SkillHubSyncAdapterResult {
+    const redirectedPaths: string[] = [];
+
+    // 1. Register `hubSkillsDir` in ~/.gemini/config/skills.json with plugin collision exclusions
+    const manifestPath = this.getSkillsManifestPath();
+    const manifestParent = path.dirname(manifestPath);
+    if (!fs.existsSync(manifestParent)) {
+      fs.mkdirSync(manifestParent, { recursive: true });
+    }
+
+    let existingRaw = '';
+    let manifestObj: Record<string, any> = {};
+    if (fs.existsSync(manifestPath)) {
+      existingRaw = fs.readFileSync(manifestPath, 'utf8');
+      manifestObj = parseJsonSafe<Record<string, any>>(existingRaw, {});
+    }
+
+    const excludes = Array.from(context.antigravityPluginSkills).sort();
+    const hubEntry: Record<string, any> = {
+      path: hubSkillsDir,
+      ...(excludes.length > 0 ? { exclude: excludes } : {}),
+    };
+
+    const existingEntries = Array.isArray(manifestObj.entries) ? manifestObj.entries : [];
+    const filteredEntries = existingEntries.filter((e: any) => {
+      if (!e || typeof e.path !== 'string') return false;
+      const resolved = e.path.startsWith('~/')
+        ? path.join(os.homedir(), e.path.slice(2))
+        : e.path;
+      return path.resolve(resolved) !== path.resolve(hubSkillsDir);
+    });
+
+    manifestObj.entries = [hubEntry, ...filteredEntries];
+    const nextRaw = stringifyJson(manifestObj);
+    if (nextRaw !== existingRaw) {
+      if (context.writeOptions?.backup && fs.existsSync(manifestPath)) {
+        createBackup(manifestPath);
+      }
+      fs.writeFileSync(manifestPath, nextRaw, 'utf8');
+    }
+
+    // 2. Redirect legacy/shared skill folders directly to `hubSkillsDir`
+    for (const legacyDir of this.getLegacySkillPaths()) {
+      if (redirectSkillsDirToHub(legacyDir, hubSkillsDir)) {
+        redirectedPaths.push(legacyDir);
+      }
+    }
+
+    return { redirectedPaths };
   }
 }

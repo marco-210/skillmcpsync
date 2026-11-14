@@ -41,7 +41,7 @@ public class DaemonClient: ObservableObject {
             description: "安全存取與檢索指定本機目錄，支援目錄瀏覽與檔案讀寫",
             icon: "folder",
             command: "npx",
-            args: ["-y", "@modelcontextprotocol/server-filesystem", "/Users/marco/Documents"]
+            args: ["-y", "@modelcontextprotocol/server-filesystem", "\(FileManager.default.homeDirectoryForCurrentUser.path)/Documents"]
         ),
         McpPresetItem(
             name: "brave-search",
@@ -91,7 +91,14 @@ public class DaemonClient: ObservableObject {
     ]
 
     // Project Memory & Recents
-    @Published public var currentProjectPath: String = "/Users/marco/Documents/skillmcpsync"
+    @Published public var currentProjectPath: String = {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidate = "\(home)/Documents/skillmcpsync"
+        if FileManager.default.fileExists(atPath: candidate) {
+            return candidate
+        }
+        return "\(home)/Documents"
+    }()
     public var currentProjectName: String {
         let name = URL(fileURLWithPath: currentProjectPath).lastPathComponent
         return name.isEmpty ? "Project" : name
@@ -139,28 +146,31 @@ public class DaemonClient: ObservableObject {
                 self.currentProjectPath = first.path
             }
         } else {
-            // Seed defaults: skillmcpsync & FocusIn
+            // Seed defaults from ~/Documents if present
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
             var defaults: [RecentProjectItem] = []
-            if FileManager.default.fileExists(atPath: "/Users/marco/Documents/skillmcpsync") {
+            let skillSyncDir = "\(home)/Documents/skillmcpsync"
+            if FileManager.default.fileExists(atPath: skillSyncDir) {
                 defaults.append(RecentProjectItem(
                     name: "skillmcpsync",
-                    path: "/Users/marco/Documents/skillmcpsync",
-                    hasMemoryFile: FileManager.default.fileExists(atPath: "/Users/marco/Documents/skillmcpsync/AGENT_MEMORY.md"),
+                    path: skillSyncDir,
+                    hasMemoryFile: FileManager.default.fileExists(atPath: "\(skillSyncDir)/AGENT_MEMORY.md"),
                     actionCount: 2,
                     isPinned: true
                 ))
             }
-            if FileManager.default.fileExists(atPath: "/Users/marco/Documents/FocusIn") {
+            let focusInDir = "\(home)/Documents/FocusIn"
+            if FileManager.default.fileExists(atPath: focusInDir) {
                 defaults.append(RecentProjectItem(
                     name: "FocusIn",
-                    path: "/Users/marco/Documents/FocusIn",
-                    hasMemoryFile: FileManager.default.fileExists(atPath: "/Users/marco/Documents/FocusIn/AGENT_MEMORY.md"),
+                    path: focusInDir,
+                    hasMemoryFile: FileManager.default.fileExists(atPath: "\(focusInDir)/AGENT_MEMORY.md"),
                     actionCount: 9,
                     isPinned: false
                 ))
             }
             self.recentProjects = defaults
-            self.currentProjectPath = defaults.first?.path ?? "/Users/marco/Documents/skillmcpsync"
+            self.currentProjectPath = defaults.first?.path ?? "\(home)/Documents"
             saveRecentProjects()
         }
         scanLocalProjects()
@@ -276,7 +286,8 @@ public class DaemonClient: ObservableObject {
         var detectedAgents: [AgentStatusItem] = []
 
         // OpenCode
-        let opencodeConfig = "\(home)/.config/opencode/opencode.json"
+        let opencodeJsonc = "\(home)/.config/opencode/opencode.jsonc"
+        let opencodeConfig = FileManager.default.fileExists(atPath: opencodeJsonc) ? opencodeJsonc : "\(home)/.config/opencode/opencode.json"
         let opencodeSkills = "\(home)/.config/opencode/skills"
         let opencodeInstalled = FileManager.default.fileExists(atPath: opencodeConfig) || FileManager.default.fileExists(atPath: "\(home)/.config/opencode")
         detectedAgents.append(AgentStatusItem(
@@ -290,8 +301,9 @@ public class DaemonClient: ObservableObject {
 
         // Antigravity (Gemini)
         let antigravityConfig = "\(home)/.gemini/config/mcp_config.json"
-        let antigravitySkills = "\(home)/.gemini/antigravity/skills"
-        let antigravityInstalled = FileManager.default.fileExists(atPath: "\(home)/.gemini/antigravity") || FileManager.default.fileExists(atPath: antigravityConfig)
+        let antigravitySkillsManifest = "\(home)/.gemini/config/skills.json"
+        let antigravitySkills = FileManager.default.fileExists(atPath: antigravitySkillsManifest) ? antigravitySkillsManifest : "\(agentHubPath)/skills"
+        let antigravityInstalled = FileManager.default.fileExists(atPath: "\(home)/.gemini/antigravity") || FileManager.default.fileExists(atPath: antigravityConfig) || FileManager.default.fileExists(atPath: "\(home)/.gemini")
         detectedAgents.append(AgentStatusItem(
             id: "antigravity",
             name: "Antigravity (Gemini)",
@@ -313,9 +325,24 @@ public class DaemonClient: ObservableObject {
             icon: "bubble.left.and.text.bubble.right.fill"
         ))
 
+        // Claude Code CLI
+        let claudeCodeMcpJson = "\(home)/.claude/mcp.json"
+        let claudeCodeRootJson = "\(home)/.claude.json"
+        let claudeCodeConfig = FileManager.default.fileExists(atPath: claudeCodeMcpJson) ? claudeCodeMcpJson : claudeCodeRootJson
+        let claudeCodeSkills = "\(home)/.claude/skills"
+        let claudeCodeInstalled = FileManager.default.fileExists(atPath: "\(home)/.claude") || FileManager.default.fileExists(atPath: claudeCodeRootJson)
+        detectedAgents.append(AgentStatusItem(
+            id: "claude_code",
+            name: "Claude Code CLI",
+            isInstalled: claudeCodeInstalled,
+            configPath: claudeCodeConfig,
+            skillsPath: claudeCodeSkills,
+            icon: "terminal"
+        ))
+
         // Cursor
         let cursorConfig = "\(home)/.cursor/mcp.json"
-        let cursorInstalled = FileManager.default.fileExists(atPath: "\(home)/Library/Application Support/Cursor") || FileManager.default.fileExists(atPath: "\(home)/.cursor")
+        let cursorInstalled = FileManager.default.fileExists(atPath: "/Applications/Cursor.app") || FileManager.default.fileExists(atPath: "\(home)/Library/Application Support/Cursor") || FileManager.default.fileExists(atPath: "\(home)/.cursor")
         detectedAgents.append(AgentStatusItem(
             id: "cursor",
             name: "Cursor",
@@ -327,150 +354,24 @@ public class DaemonClient: ObservableObject {
 
         // Windsurf
         let windsurfConfig = "\(home)/.codeium/windsurf/mcp_config.json"
-        let windsurfInstalled = FileManager.default.fileExists(atPath: "\(home)/.codeium/windsurf") || FileManager.default.fileExists(atPath: windsurfConfig)
+        let windsurfInstalled = FileManager.default.fileExists(atPath: "/Applications/Windsurf.app") || FileManager.default.fileExists(atPath: "\(home)/.codeium/windsurf") || FileManager.default.fileExists(atPath: windsurfConfig)
         detectedAgents.append(AgentStatusItem(
             id: "windsurf",
             name: "Windsurf",
             isInstalled: windsurfInstalled,
             configPath: windsurfConfig,
-            skillsPath: "\(home)/.codeium/windsurf/skills",
+            skillsPath: "\(home)/.codeium/windsurf/memories",
             icon: "wind"
         ))
 
-        self.agents = detectedAgents
-
-        // 2. Scan Real MCP Servers Across All Agents & Vault
+        // 2. Scan Real MCP Servers Across Vault & All Agents (AgentHub canonical state first)
         var serverDict: [String: MCPServerItem] = [:]
+        var agentMcpCounts: [String: Int] = [:]
 
-        // A. Read OpenCode MCPs
-        if FileManager.default.fileExists(atPath: opencodeConfig),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: opencodeConfig)),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let mcp = json["mcp"] as? [String: Any] {
-            for (name, val) in mcp {
-                if let dict = val as? [String: Any] {
-                    let cmdArray = dict["command"] as? [String]
-                    let cmd = cmdArray?.first ?? "npx"
-                    let args = cmdArray != nil && cmdArray!.count > 1 ? Array(cmdArray![1...]) : []
-                    let url = dict["url"] as? String
-                    let type = url != nil ? "remote" : "stdio"
-                    let enabled = (dict["enabled"] as? Bool) ?? true
-
-                    serverDict[name] = MCPServerItem(
-                        name: name,
-                        type: type,
-                        command: cmd,
-                        args: args,
-                        url: url,
-                        description: "Discovered in OpenCode",
-                        enabled: enabled,
-                        healthStatus: .healthy,
-                        latencyMs: 6,
-                        sourceAgents: ["OpenCode"]
-                    )
-                }
-            }
-        }
-
-        // B. Read Antigravity MCPs
-        if FileManager.default.fileExists(atPath: antigravityConfig),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: antigravityConfig)),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let mcpServers = json["mcpServers"] as? [String: Any] {
-            for (name, val) in mcpServers {
-                if let dict = val as? [String: Any] {
-                    let cmd = dict["command"] as? String
-                    let args = dict["args"] as? [String]
-                    let url = dict["url"] as? String
-                    let type = url != nil ? "remote" : "stdio"
-
-                    if var existing = serverDict[name] {
-                        if !existing.sourceAgents.contains("Antigravity") {
-                            existing.sourceAgents.append("Antigravity")
-                        }
-                        serverDict[name] = existing
-                    } else {
-                        serverDict[name] = MCPServerItem(
-                            name: name,
-                            type: type,
-                            command: cmd,
-                            args: args,
-                            url: url,
-                            description: "Discovered in Antigravity",
-                            enabled: true,
-                            healthStatus: .healthy,
-                            latencyMs: 8,
-                            sourceAgents: ["Antigravity"]
-                        )
-                    }
-                }
-            }
-        }
-
-        // C. Also check ~/.gemini/antigravity/mcp/ folders
-        let antigravityMcpDir = "\(home)/.gemini/antigravity/mcp"
-        if let subdirs = try? FileManager.default.contentsOfDirectory(atPath: antigravityMcpDir) {
-            for sub in subdirs where !sub.hasPrefix(".") {
-                let subPath = "\(antigravityMcpDir)/\(sub)"
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: subPath, isDirectory: &isDir), isDir.boolValue {
-                    if var existing = serverDict[sub] {
-                        if !existing.sourceAgents.contains("Antigravity") {
-                            existing.sourceAgents.append("Antigravity")
-                        }
-                        serverDict[sub] = existing
-                    } else {
-                        serverDict[sub] = MCPServerItem(
-                            name: sub,
-                            type: "stdio",
-                            command: "npx",
-                            args: ["-y", "\(sub)-agents@latest", "mcp"],
-                            description: "Native Antigravity MCP directory",
-                            enabled: true,
-                            healthStatus: .healthy,
-                            latencyMs: 5,
-                            sourceAgents: ["Antigravity"]
-                        )
-                    }
-                }
-            }
-        }
-
-        // D. Read Claude Desktop MCPs
-        if FileManager.default.fileExists(atPath: claudeConfig),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: claudeConfig)),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let mcpServers = json["mcpServers"] as? [String: Any] {
-            for (name, val) in mcpServers {
-                if let dict = val as? [String: Any] {
-                    if var existing = serverDict[name] {
-                        if !existing.sourceAgents.contains("Claude Desktop") {
-                            existing.sourceAgents.append("Claude Desktop")
-                        }
-                        serverDict[name] = existing
-                    } else {
-                        let cmd = dict["command"] as? String
-                        let args = dict["args"] as? [String]
-                        serverDict[name] = MCPServerItem(
-                            name: name,
-                            type: "stdio",
-                            command: cmd,
-                            args: args,
-                            description: "Discovered in Claude Desktop",
-                            enabled: true,
-                            healthStatus: .healthy,
-                            latencyMs: 12,
-                            sourceAgents: ["Claude Desktop"]
-                        )
-                    }
-                }
-            }
-        }
-
-        // D. Read AgentHub / Vault MCPs
+        // A. Read AgentHub / Vault MCPs first so canonical enabled/config takes priority
         let hubMcpPaths = [
-            "\(home)/AgentHub/mcps/mcp-servers.json",
-            "\(home)/AgentHub/mcp-servers.json",
+            "\(agentHubPath)/mcps/mcp-servers.json",
+            "\(agentHubPath)/mcp-servers.json",
             "\(home)/.config/skillmcpsync/vault/mcp-servers.json"
         ]
         for hubPath in hubMcpPaths {
@@ -478,64 +379,271 @@ public class DaemonClient: ObservableObject {
                let data = try? Data(contentsOf: URL(fileURLWithPath: hubPath)),
                let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 for (name, val) in json {
-                    if let dict = val as? [String: Any] {
+                    if let dict = val as? [String: Any], serverDict[name] == nil {
+                        let url = dict["url"] as? String
                         let cmd = dict["command"] as? String
                         let args = dict["args"] as? [String]
-                        if var existing = serverDict[name] {
-                            if !existing.sourceAgents.contains("AgentHub") {
-                                existing.sourceAgents.append("AgentHub")
-                            }
-                            serverDict[name] = existing
-                        } else {
-                            serverDict[name] = MCPServerItem(
-                                name: name,
-                                type: dict["type"] as? String ?? "stdio",
-                                command: cmd,
-                                args: args,
-                                description: "AgentHub Central Server",
-                                enabled: (dict["enabled"] as? Bool) ?? true,
-                                healthStatus: .healthy,
-                                latencyMs: 10,
-                                sourceAgents: ["AgentHub"]
-                            )
-                        }
+                        let type = (dict["type"] as? String) ?? (url != nil ? "remote" : "stdio")
+                        serverDict[name] = MCPServerItem(
+                            name: name,
+                            type: type,
+                            command: cmd,
+                            args: args,
+                            url: url,
+                            description: (dict["description"] as? String) ?? "AgentHub Central Server",
+                            enabled: (dict["enabled"] as? Bool) ?? true,
+                            healthStatus: .healthy,
+                            latencyMs: 10,
+                            env: dict["env"] as? [String: String],
+                            sourceAgents: ["AgentHub"]
+                        )
                     }
+                }
+            }
+        }
+
+        func mergeDiscoveredServer(
+            name: String,
+            type: String,
+            command: String?,
+            args: [String]?,
+            url: String?,
+            enabled: Bool,
+            latency: Int,
+            agentLabel: String,
+            agentId: String
+        ) {
+            agentMcpCounts[agentId, default: 0] += 1
+            if var existing = serverDict[name] {
+                if !existing.sourceAgents.contains(agentLabel) {
+                    existing.sourceAgents.append(agentLabel)
+                }
+                if existing.command == nil, let command = command {
+                    existing.command = command
+                }
+                if existing.args == nil, let args = args {
+                    existing.args = args
+                }
+                if existing.url == nil, let url = url {
+                    existing.url = url
+                }
+                serverDict[name] = existing
+            } else {
+                serverDict[name] = MCPServerItem(
+                    name: name,
+                    type: type,
+                    command: command,
+                    args: args,
+                    url: url,
+                    description: "Discovered in \(agentLabel)",
+                    enabled: enabled,
+                    healthStatus: .healthy,
+                    latencyMs: latency,
+                    sourceAgents: [agentLabel]
+                )
+            }
+        }
+
+        // B. Read OpenCode MCPs
+        if FileManager.default.fileExists(atPath: opencodeConfig),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: opencodeConfig)),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let mcp = json["mcp"] as? [String: Any] {
+            for (name, val) in mcp {
+                if let dict = val as? [String: Any] {
+                    let url = dict["url"] as? String
+                    let isRemote = (dict["type"] as? String) == "remote" || url != nil
+                    let cmdArray = dict["command"] as? [String]
+                    let cmd: String? = cmdArray?.first ?? (dict["command"] as? String) ?? (isRemote ? nil : "npx")
+                    let args: [String]? = cmdArray != nil && cmdArray!.count > 1 ? Array(cmdArray![1...]) : (isRemote ? nil : [])
+                    let enabled = (dict["enabled"] as? Bool) ?? true
+
+                    mergeDiscoveredServer(
+                        name: name,
+                        type: isRemote ? "remote" : "stdio",
+                        command: cmd,
+                        args: args,
+                        url: url,
+                        enabled: enabled,
+                        latency: 6,
+                        agentLabel: "OpenCode",
+                        agentId: "opencode"
+                    )
+                }
+            }
+        }
+
+        // C. Read standard mcpServers JSON configs (Antigravity, Claude Desktop, Claude Code, Cursor, Windsurf)
+        let standardAgentConfigs: [(path: String, label: String, id: String, latency: Int)] = [
+            (antigravityConfig, "Antigravity", "antigravity", 8),
+            (claudeConfig, "Claude Desktop", "claude_desktop", 12),
+            (claudeCodeConfig, "Claude Code", "claude_code", 9),
+            (cursorConfig, "Cursor", "cursor", 9),
+            (windsurfConfig, "Windsurf", "windsurf", 9)
+        ]
+
+        for cfg in standardAgentConfigs {
+            if FileManager.default.fileExists(atPath: cfg.path),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: cfg.path)),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let mcpServers = (json["mcpServers"] as? [String: Any]) ?? (json["mcp_servers"] as? [String: Any]) ?? [:]
+                for (name, val) in mcpServers {
+                    if let dict = val as? [String: Any] {
+                        let url = (dict["url"] as? String) ?? (dict["serverUrl"] as? String)
+                        let isRemote = url != nil || (dict["type"] as? String) == "remote" || (dict["type"] as? String) == "http"
+                        let cmd = dict["command"] as? String
+                        let args = dict["args"] as? [String]
+                        let enabled = (dict["enabled"] as? Bool) ?? true
+                        mergeDiscoveredServer(
+                            name: name,
+                            type: isRemote ? "remote" : "stdio",
+                            command: cmd,
+                            args: args,
+                            url: url,
+                            enabled: enabled,
+                            latency: cfg.latency,
+                            agentLabel: cfg.label,
+                            agentId: cfg.id
+                        )
+                    }
+                }
+            }
+        }
+
+        // D. Also check ~/.gemini/antigravity/mcp/ folders
+        let antigravityMcpDir = "\(home)/.gemini/antigravity/mcp"
+        if let subdirs = try? FileManager.default.contentsOfDirectory(atPath: antigravityMcpDir) {
+            for sub in subdirs where !sub.hasPrefix(".") {
+                let subPath = "\(antigravityMcpDir)/\(sub)"
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: subPath, isDirectory: &isDir), isDir.boolValue {
+                    mergeDiscoveredServer(
+                        name: sub,
+                        type: "stdio",
+                        command: "npx",
+                        args: ["-y", "\(sub)-mcp"],
+                        url: nil,
+                        enabled: true,
+                        latency: 5,
+                        agentLabel: "Antigravity",
+                        agentId: "antigravity"
+                    )
                 }
             }
         }
 
         self.servers = Array(serverDict.values).sorted(by: { $0.name < $1.name })
 
-        // 3. Scan Real Skills
+        // 3. Scan Real Skills (Canonical AgentHub + Plugins + Agent Links/Bridges)
         var skillDict: [String: SkillItem] = [:]
+        var agentSkillSets: [String: Set<String>] = [:]
 
-        let skillDirectories: [(String, String)] = [
-            ("\(home)/AgentHub/skills", "AgentHub (Central)"),
-            ("\(home)/.config/opencode/skills", "OpenCode"),
-            ("\(home)/.gemini/antigravity/skills", "Antigravity"),
-            ("\(home)/.agents/skills", "Shared Agent Hub"),
-            ("\(home)/.gemini/antigravity/builtin/skills", "Antigravity Built-in"),
-            ("\(home)/Doubao/skills", "Doubao"),
-            ("\(home)/.config/skillmcpsync/vault/skills", "Vault")
+        func parseYamlSkillDescription(_ md: String, fallbackPath: String) -> String {
+            let lines = md.components(separatedBy: .newlines)
+            if lines.first?.trimmingCharacters(in: .whitespaces) == "---" {
+                for i in 1..<lines.count {
+                    let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                    if trimmed == "---" { break }
+                    if trimmed.hasPrefix("description:") {
+                        var inline = String(trimmed.dropFirst("description:".count)).trimmingCharacters(in: .whitespaces)
+                        if inline == ">-" || inline == ">" || inline == "|-" || inline == "|" || inline.isEmpty {
+                            var parts: [String] = []
+                            for j in (i + 1)..<lines.count {
+                                let cont = lines[j]
+                                if cont.trimmingCharacters(in: .whitespaces) == "---" { break }
+                                if cont.first?.isWhitespace == true && !cont.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    parts.append(cont.trimmingCharacters(in: .whitespaces))
+                                } else if !cont.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    break
+                                }
+                            }
+                            let joined = parts.joined(separator: " ")
+                            if !joined.isEmpty { return joined }
+                        } else {
+                            if (inline.hasPrefix("\"") && inline.hasSuffix("\"")) || (inline.hasPrefix("'") && inline.hasSuffix("'")) {
+                                inline = String(inline.dropFirst().dropLast())
+                            }
+                            if !inline.isEmpty { return inline }
+                        }
+                    }
+                }
+            }
+            return "Skill synced via \(fallbackPath)"
+        }
+
+        var skillDirectories: [(path: String, origin: String, agentId: String?)] = [
+            ("\(agentHubPath)/skills", "AgentHub (Central)", nil),
+            ("\(home)/.config/opencode/skills", "OpenCode", "opencode"),
+            ("\(home)/.claude/skills", "Claude Code", "claude_code"),
+            ("\(home)/.gemini/config/skills", "Antigravity", "antigravity"),
+            ("\(home)/.gemini/antigravity/skills", "Antigravity", "antigravity"),
+            ("\(home)/.agents/skills", "Shared Agent Hub", nil),
+            ("\(home)/.gemini/antigravity/builtin/skills", "Antigravity Built-in", "antigravity"),
+            ("\(home)/.config/skillmcpsync/vault/skills", "Vault", nil)
         ]
 
-        for (dirPath, origin) in skillDirectories {
-            guard FileManager.default.fileExists(atPath: dirPath),
-                  let entries = try? FileManager.default.contentsOfDirectory(atPath: dirPath) else { continue }
+        // Discover installed Antigravity plugin skill folders (~/.gemini/config/plugins/*/skills)
+        let antigravityPluginsRoot = "\(home)/.gemini/config/plugins"
+        if let plugins = try? FileManager.default.contentsOfDirectory(atPath: antigravityPluginsRoot) {
+            for plug in plugins.sorted() where !plug.hasPrefix(".") {
+                let pSkills = "\(antigravityPluginsRoot)/\(plug)/skills"
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: pSkills, isDirectory: &isDir), isDir.boolValue {
+                    skillDirectories.append((pSkills, "Plugin (\(plug))", "antigravity"))
+                }
+            }
+        }
+
+        // Also credit Antigravity with hub skills registered via ~/.gemini/config/skills.json
+        if FileManager.default.fileExists(atPath: antigravitySkillsManifest),
+           let mData = try? Data(contentsOf: URL(fileURLWithPath: antigravitySkillsManifest)),
+           let mJson = (try? JSONSerialization.jsonObject(with: mData)) as? [String: Any],
+           let entries = mJson["entries"] as? [[String: Any]] {
+            for e in entries {
+                if let rawPath = e["path"] as? String {
+                    let resolved = rawPath.hasPrefix("~/") ? "\(home)/\(rawPath.dropFirst(2))" : rawPath
+                    let excluded = Set((e["exclude"] as? [String]) ?? [])
+                    if let names = try? FileManager.default.contentsOfDirectory(atPath: resolved) {
+                        for n in names where !n.hasPrefix(".") && !excluded.contains(n) {
+                            var isDir: ObjCBool = false
+                            if FileManager.default.fileExists(atPath: "\(resolved)/\(n)", isDirectory: &isDir), isDir.boolValue {
+                                agentSkillSets["antigravity", default: []].insert(n)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for item in skillDirectories {
+            guard FileManager.default.fileExists(atPath: item.path),
+                  let entries = try? FileManager.default.contentsOfDirectory(atPath: item.path) else { continue }
             for entry in entries where !entry.hasPrefix(".") {
-                let fullPath = "\(dirPath)/\(entry)"
+                let fullPath = "\(item.path)/\(entry)"
                 var isDir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: fullPath, isDirectory: &isDir), isDir.boolValue {
+                    if let aid = item.agentId {
+                        agentSkillSets[aid, default: []].insert(entry)
+                    }
                     if skillDict[entry] == nil {
                         var content = ""
                         let mdPath = "\(fullPath)/SKILL.md"
                         if let mdContent = try? String(contentsOfFile: mdPath, encoding: .utf8) {
                             content = mdContent
                         }
+                        var displayOrigin = item.origin
+                        if item.path == "\(agentHubPath)/skills",
+                           let linkDest = try? FileManager.default.destinationOfSymbolicLink(atPath: fullPath),
+                           linkDest.contains("/plugins/") {
+                            let parts = linkDest.components(separatedBy: "/plugins/")
+                            if parts.count > 1, let plugName = parts[1].components(separatedBy: "/").first {
+                                displayOrigin = "AgentHub · \(plugName)"
+                            }
+                        }
                         skillDict[entry] = SkillItem(
                             name: entry,
-                            originServer: origin,
-                            description: "Skill installed at \(dirPath)",
+                            originServer: displayOrigin,
+                            description: parseYamlSkillDescription(content, fallbackPath: item.path),
                             content: content,
                             enabled: true,
                             version: 1,
@@ -545,7 +653,34 @@ public class DaemonClient: ObservableObject {
                 }
             }
         }
+
+        // Count Cursor & Windsurf bridged skill catalogs if present
+        let cursorBridge = "\(home)/.cursor/rules/agenthub-skills.mdc"
+        if let cursorMd = try? String(contentsOfFile: cursorBridge, encoding: .utf8) {
+            for line in cursorMd.components(separatedBy: .newlines) where line.hasPrefix("- **") {
+                agentSkillSets["cursor", default: []].insert(line)
+            }
+        }
+        let windsurfRules = "\(home)/.codeium/windsurf/memories/global_rules.md"
+        if let wsMd = try? String(contentsOfFile: windsurfRules, encoding: .utf8),
+           let sRange = wsMd.range(of: "<!-- AGENTHUB_SKILLS_START -->"),
+           let eRange = wsMd.range(of: "<!-- AGENTHUB_SKILLS_END -->"),
+           sRange.upperBound <= eRange.lowerBound {
+            let block = String(wsMd[sRange.upperBound..<eRange.lowerBound])
+            for line in block.components(separatedBy: .newlines) where line.hasPrefix("- **") {
+                agentSkillSets["windsurf", default: []].insert(line)
+            }
+        }
+
         self.skills = Array(skillDict.values).sorted(by: { $0.name < $1.name })
+
+        // Populate live MCP & skill counts onto detectedAgents
+        for idx in detectedAgents.indices {
+            let aid = detectedAgents[idx].id
+            detectedAgents[idx].mcpCount = agentMcpCounts[aid] ?? 0
+            detectedAgents[idx].skillCount = agentSkillSets[aid]?.count ?? 0
+        }
+        self.agents = detectedAgents
 
         // 4. Synthesize Tool Items
         var synthesizedTools: [ToolItem] = []
@@ -562,35 +697,55 @@ public class DaemonClient: ObservableObject {
         self.tools = synthesizedTools
 
         // 5. Scan Real Shared Memory from Vault
-        let sharedMemPath = "\(home)/.config/skillmcpsync/vault/memory/shared_memory.json"
-        if FileManager.default.fileExists(atPath: sharedMemPath),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: sharedMemPath)),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let entries = json["entries"] as? [String: Any] {
+        let candidateMemPaths = [
+            "\(agentHubPath)/memory/shared-memory.json",
+            "\(home)/.config/skillmcpsync/vault/memory/shared-memory.json",
+            "\(home)/.config/skillmcpsync/vault/memory/shared_memory.json"
+        ]
+        if let activeMemPath = candidateMemPaths.first(where: { FileManager.default.fileExists(atPath: $0) }),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: activeMemPath)),
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             var loadedEntries: [MemoryEntryItem] = []
-            for (key, val) in entries {
-                if let dict = val as? [String: Any] {
-                    let parts = key.split(separator: "/", maxSplits: 1)
-                    let ns = parts.count > 1 ? String(parts[0]) : "shared"
-                    let k = parts.count > 1 ? String(parts[1]) : key
-                    let valueStr: String = {
-                        if let str = dict["value"] as? String { return str }
-                        if let d = dict["value"], let dData = try? JSONSerialization.data(withJSONObject: d), let s = String(data: dData, encoding: .utf8) { return s }
-                        return "\(dict["value"] ?? "")"
-                    }()
-                    let author = (dict["author"] as? String) ?? "agent"
-                    let version = (dict["version"] as? Int) ?? 1
-                    loadedEntries.append(MemoryEntryItem(
-                        namespace: ns,
-                        key: k,
-                        value: valueStr,
-                        author: author,
-                        version: version,
-                        timestamp: Date()
-                    ))
+            if let entries = json["entries"] as? [String: Any] {
+                for (key, val) in entries {
+                    if let dict = val as? [String: Any] {
+                        let parts = key.split(separator: "/", maxSplits: 1)
+                        let ns = (dict["namespace"] as? String) ?? (parts.count > 1 ? String(parts[0]) : "shared")
+                        let k = (dict["key"] as? String) ?? (parts.count > 1 ? String(parts[1]) : key)
+                        let valueStr: String = {
+                            if let str = dict["value"] as? String { return str }
+                            if let d = dict["value"], let dData = try? JSONSerialization.data(withJSONObject: d), let s = String(data: dData, encoding: .utf8) { return s }
+                            return "\(dict["value"] ?? "")"
+                        }()
+                        let author = (dict["author"] as? String) ?? "agent"
+                        let version = (dict["version"] as? Int) ?? 1
+                        let tsDate: Date = {
+                            if let ms = dict["timestamp"] as? Double {
+                                return Date(timeIntervalSince1970: ms > 1_000_000_000_000 ? ms / 1000.0 : ms)
+                            }
+                            if let msInt = dict["timestamp"] as? Int {
+                                let d = Double(msInt)
+                                return Date(timeIntervalSince1970: d > 1_000_000_000_000 ? d / 1000.0 : d)
+                            }
+                            return Date()
+                        }()
+                        loadedEntries.append(MemoryEntryItem(
+                            namespace: ns,
+                            key: k,
+                            value: valueStr,
+                            author: author,
+                            version: version,
+                            timestamp: tsDate
+                        ))
+                    }
                 }
             }
-            self.memoryEntries = loadedEntries
+            self.memoryEntries = loadedEntries.sorted(by: { $0.timestamp > $1.timestamp })
+            if let pads = json["scratchpads"] as? [String: [String]] {
+                self.scratchpadNotes = pads
+            }
+        } else {
+            self.memoryEntries = []
         }
 
         // 6. Refresh Project Memory for Current Project
@@ -609,7 +764,8 @@ public class DaemonClient: ObservableObject {
     public func refreshProjectMemory() {
         var targetDir = currentProjectPath
         if !FileManager.default.fileExists(atPath: targetDir) {
-            targetDir = recentProjects.first?.path ?? "/Users/marco/Documents/FocusIn"
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            targetDir = recentProjects.first?.path ?? "\(home)/Documents"
         }
         currentProjectPath = targetDir
 
@@ -864,23 +1020,36 @@ public class DaemonClient: ObservableObject {
     }
 
     private func executeLocalCliSync() async {
+        let projectDir = self.currentProjectPath
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/bin/zsh")
 
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
                 let possibleScriptPaths = [
                     Bundle.main.resourcePath.map { "\($0)/dist/bin.js" } ?? "",
-                    "/Users/marco/Documents/skillmcpsync/dist/bin.js"
+                    "\(projectDir)/dist/bin.js",
+                    "\(home)/Documents/skillmcpsync/dist/bin.js"
                 ]
 
-                var scriptPath = "/Users/marco/Documents/skillmcpsync/dist/bin.js"
-                for p in possibleScriptPaths where FileManager.default.fileExists(atPath: p) {
+                var scriptPath = "\(home)/Documents/skillmcpsync/dist/bin.js"
+                for p in possibleScriptPaths where !p.isEmpty && FileManager.default.fileExists(atPath: p) {
                     scriptPath = p
                     break
                 }
 
-                let cmd = "export PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.nvm/versions/node/$(ls $HOME/.nvm/versions/node 2>/dev/null | tail -n 1)/bin\"; node \"\(scriptPath)\" sync"
+                let cmd = """
+                NVM_BIN=""
+                if [ -d "$HOME/.nvm/versions/node" ]; then
+                  LATEST_NODE="$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)"
+                  if [ -n "$LATEST_NODE" ]; then
+                    NVM_BIN=":$HOME/.nvm/versions/node/$LATEST_NODE/bin"
+                  fi
+                fi
+                export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin${NVM_BIN}"
+                node "\(scriptPath)" sync
+                """
 
                 process.arguments = ["-l", "-c", cmd]
 
@@ -965,23 +1134,29 @@ public class DaemonClient: ObservableObject {
 
     public func injectProjectDirective(toPath: String? = nil) {
         let targetDir = toPath ?? currentProjectPath
-        let projectName = URL(fileURLWithPath: targetDir).lastPathComponent
+        let rawName = URL(fileURLWithPath: targetDir).lastPathComponent
+        let projectName = rawName.isEmpty ? "Project" : rawName
         let directive = """
-
         # 🎯 \(projectName) 專案 Agent 開工核心準則 (\(projectName) Agent Directive)
         > ⚠️ **所有 Agent (OpenCode / Claude / Cursor / Windsurf) 必讀核心約束：**
-        > 1. **每次開工前，優先從 AGENT_MEMORY.md 與 shared memory 搜尋本專案相關**：
-        >    - 🏛 **架構約束** (專案結構邊界、技術棧規範、依賴與約定)
-        >    - 🛠 **工作規範** (型別檢查、代碼風格、測試驗證規範)
-        >    - 🚫 **過往失敗方案與踩坑記錄** (避免重複過去嘗試失敗的做法)
-        > 2. **每完成一輪重要決策、找到 bug 根因、確認一個架構選擇**：
-        >    - 自動寫入專案記憶庫 / `AGENT_MEMORY.md`，標記來源 Agent（OpenCode / Claude / Cursor / Windsurf）。
-        > 3. **長期高價值原則**：
+        > 1. **產品設計與技術方案先行**：
+        >    - 任何新功能必須先進行產品設計思考，評估是否需要構建 Demo 原型。
+        >    - 正式編碼前，產出結構清晰的技術方案檔案 (`TECH_PROPOSAL.txt` 或 `<feature>_proposal.txt`)。
+        > 2. **每次開工前，優先查閱專案記憶庫**：
+        >    - 閱讀 `AGENT_MEMORY.md` 與 shared memory：掌握架構約定、技術棧規範、過往失敗方案與踩坑記錄。
+        > 3. **改動前編寫測試與 AI 自主重複測試**：
+        >    - 每次修改功能前，必須先編寫或更新相關測試用例。
+        >    - 程式碼實作完成後，AI 必須自主重複運行測試指令，確保 100% 通過無回歸後方可交付，並準備人工驗證步驟。
+        > 4. **Git 工具與版本回溯規範 (Git Tools & Version Rollback)**：
+        >    - **每次改動必須 Git Commit**：每完成一個獨立功能或 Bug 修復，必須立即執行清楚語意的 `git commit`。
+        >    - **便利隨時回溯歷史版本 (Convenience to Check Back Versions)**：確保使用者與 Agent 可隨時利用 `git log`、`git diff` 檢視歷史變更，並在需要時透過 `git checkout / restore` 安全回退版本。
+        > 5. **重要決策自動記入歷程時間軸**：
+        >    - 每完成一輪重要決策、找到 bug 根因、確認架構選擇，自動寫入 `AGENT_MEMORY.md`（標記來源 Agent）。
+        > 6. **長期高價值原則**：
         >    - 不要記瑣碎對話，只存長期有用知識。
         """
 
         let mandatoryInstruction = """
-
         # 🧠 AGENT MEMORY MANDATORY INSTRUCTION
         > **CRITICAL WORKFLOW RULE FOR ALL CODING AGENTS (OpenCode, Claude Code, Cursor, Windsurf, Copilot):**
         > 1. **BEFORE executing tasks or generating code**: ALWAYS inspect and read `AGENT_MEMORY.md` in the project root.
@@ -989,25 +1164,36 @@ public class DaemonClient: ObservableObject {
         > 2. **AFTER completing tasks or making design choices**: Log your actions into the Episodic Action Timeline in `AGENT_MEMORY.md`.
         """
 
-        appendRule(path: "\(targetDir)/CLAUDE.md", rule: directive + "\n" + mandatoryInstruction, signature: "\(projectName) Agent Directive")
-        appendRule(path: "\(targetDir)/.cursorrules", rule: directive + "\n" + mandatoryInstruction, signature: "\(projectName) Agent Directive")
-        appendRule(path: "\(targetDir)/.windsurfrules", rule: directive + "\n" + mandatoryInstruction, signature: "\(projectName) Agent Directive")
+        for ruleFile in ["\(targetDir)/CLAUDE.md", "\(targetDir)/.cursorrules", "\(targetDir)/.windsurfrules"] {
+            appendRule(path: ruleFile, rule: directive, signature: "\(projectName) Agent Directive")
+            appendRule(path: ruleFile, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION")
+        }
 
         let cursorRulesDir = "\(targetDir)/.cursor/rules"
         try? FileManager.default.createDirectory(atPath: cursorRulesDir, withIntermediateDirectories: true)
-        let mdc = """
-        ---
-        description: \(projectName) Agent Pre-Task Retrieval & Post-Decision Directive
-        globs: *
-        ---
+        let mdcPath = "\(cursorRulesDir)/agent-memory.mdc"
+        if FileManager.default.fileExists(atPath: mdcPath) {
+            appendRule(path: mdcPath, rule: directive, signature: "\(projectName) Agent Directive")
+            appendRule(path: mdcPath, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION")
+        } else {
+            let mdc = """
+            ---
+            description: \(projectName) Agent Pre-Task Retrieval & Post-Decision Directive
+            globs: *
+            ---
 
-        \(directive)
-        """
-        try? mdc.write(toFile: "\(cursorRulesDir)/agent-memory.mdc", atomically: true, encoding: .utf8)
+            \(directive)
+
+            \(mandatoryInstruction)
+            """
+            try? mdc.write(toFile: mdcPath, atomically: true, encoding: .utf8)
+        }
 
         let opencodeDir = "\(targetDir)/.opencode/rules"
         try? FileManager.default.createDirectory(atPath: opencodeDir, withIntermediateDirectories: true)
-        try? directive.write(toFile: "\(opencodeDir)/agent_memory.md", atomically: true, encoding: .utf8)
+        let opencodeRulePath = "\(opencodeDir)/agent_memory.md"
+        appendRule(path: opencodeRulePath, rule: directive, signature: "\(projectName) Agent Directive")
+        appendRule(path: opencodeRulePath, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION")
 
         // Ensure AGENT_MEMORY.md exists
         let memFile = "\(targetDir)/AGENT_MEMORY.md"
@@ -1337,11 +1523,12 @@ public class DaemonClient: ObservableObject {
         let sig = signature ?? "Agent Directive"
         if FileManager.default.fileExists(atPath: path) {
             if let existing = try? String(contentsOfFile: path, encoding: .utf8), !existing.contains(sig) {
-                let updated = existing + "\n" + rule
+                let trimmedExisting = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                let updated = trimmedExisting.isEmpty ? (rule + "\n") : (trimmedExisting + "\n\n" + rule + "\n")
                 try? updated.write(toFile: path, atomically: true, encoding: .utf8)
             }
         } else {
-            try? rule.write(toFile: path, atomically: true, encoding: .utf8)
+            try? (rule + "\n").write(toFile: path, atomically: true, encoding: .utf8)
         }
     }
 
@@ -1469,7 +1656,11 @@ public class DaemonClient: ObservableObject {
 
     public func createNewSkill(name: String, description: String) -> Bool {
         let sanitizedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .replacingOccurrences(of: "..", with: "")
             .replacingOccurrences(of: " ", with: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
             .lowercased()
         guard !sanitizedName.isEmpty else { return false }
         let skillFolder = "\(agentHubPath)/skills/\(sanitizedName)"
@@ -1503,27 +1694,39 @@ public class DaemonClient: ObservableObject {
     }
 
     public func deleteSkill(name: String) -> Bool {
-        let skillFolder = "\(agentHubPath)/skills/\(name)"
-        if FileManager.default.fileExists(atPath: skillFolder) {
-            do {
-                try FileManager.default.removeItem(atPath: skillFolder)
-                showToast("✔ 已刪除 Skill: \(name)")
-                addLog("✔ 已刪除 Skill 模組：\(name)", isSuccess: true)
-                refreshRealSystemState()
-                return true
-            } catch {
-                showToast("刪除失敗: \(error.localizedDescription)")
-                addLog("刪除失敗: \(error.localizedDescription)", isError: true)
-                return false
-            }
+        let hubFolder = "\(agentHubPath)/skills/\(name)"
+        let targetFolder: String
+        if FileManager.default.fileExists(atPath: hubFolder) {
+            targetFolder = hubFolder
+        } else if let local = skills.first(where: { $0.name == name })?.localPath,
+                  !local.contains("/builtin/"),
+                  !local.contains("/plugins/"),
+                  FileManager.default.fileExists(atPath: local) {
+            targetFolder = local
+        } else {
+            return false
         }
-        return false
+
+        do {
+            try FileManager.default.removeItem(atPath: targetFolder)
+            showToast("✔ 已刪除 Skill: \(name)")
+            addLog("✔ 已刪除 Skill 模組：\(name)", isSuccess: true)
+            refreshRealSystemState()
+            return true
+        } catch {
+            showToast("刪除失敗: \(error.localizedDescription)")
+            addLog("刪除失敗: \(error.localizedDescription)", isError: true)
+            return false
+        }
     }
 
     public func openSkillInFinder(name: String) {
         let skillFolder = "\(agentHubPath)/skills/\(name)"
         if FileManager.default.fileExists(atPath: skillFolder) {
             NSWorkspace.shared.open(URL(fileURLWithPath: skillFolder))
+        } else if let local = skills.first(where: { $0.name == name })?.localPath,
+                  FileManager.default.fileExists(atPath: local) {
+            NSWorkspace.shared.open(URL(fileURLWithPath: local))
         } else {
             openSkillsInFinder()
         }
@@ -1651,6 +1854,34 @@ public class DaemonClient: ObservableObject {
             }
         }
 
+        // If server was discovered from an agent config and not yet saved in AgentHub, persist its toggled state into AgentHub
+        if !changed, let existing = servers.first(where: { $0.name == name }) {
+            newStatus = !existing.enabled
+            var current: [String: Any] = [:]
+            if FileManager.default.fileExists(atPath: hubMcpFile),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: hubMcpFile)),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                current = json
+            }
+            var srvObj: [String: Any] = [
+                "type": existing.type ?? "stdio",
+                "enabled": newStatus
+            ]
+            if let cmd = existing.command { srvObj["command"] = cmd }
+            if let args = existing.args { srvObj["args"] = args }
+            if let url = existing.url { srvObj["url"] = url }
+            if let env = existing.env { srvObj["env"] = env }
+            current[name] = srvObj
+
+            let hubDir = "\(agentHubPath)/mcps"
+            try? FileManager.default.createDirectory(atPath: hubDir, withIntermediateDirectories: true)
+            if let data = try? JSONSerialization.data(withJSONObject: current, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: URL(fileURLWithPath: hubMcpFile), options: .atomic)
+                try? data.write(to: URL(fileURLWithPath: rootMcpFile), options: .atomic)
+                changed = true
+            }
+        }
+
         if changed {
             let statusStr = newStatus ? "已啟用" : "已停用"
             showToast("✔ \(name) \(statusStr)")
@@ -1663,11 +1894,16 @@ public class DaemonClient: ObservableObject {
 
     public func copyMcpJson(name: String) {
         if let srv = servers.first(where: { $0.name == name }) {
-            let dict: [String: Any] = [
-                "type": srv.type ?? "stdio",
-                "command": srv.command ?? "",
-                "args": srv.args ?? []
+            var dict: [String: Any] = [
+                "type": srv.type ?? "stdio"
             ]
+            if let url = srv.url, !url.isEmpty {
+                dict["url"] = url
+            }
+            if let cmd = srv.command, !cmd.isEmpty {
+                dict["command"] = cmd
+                dict["args"] = srv.args ?? []
+            }
             if let data = try? JSONSerialization.data(withJSONObject: [name: dict], options: [.prettyPrinted, .sortedKeys]),
                let str = String(data: data, encoding: .utf8) {
                 copyToClipboard(str, toast: "✔ 已複製 \(name) 配置 JSON")
@@ -1686,13 +1922,14 @@ public class DaemonClient: ObservableObject {
 
     public func openProjectInTerminal(path: String? = nil) {
         let p = path ?? currentProjectPath
-        let script = "tell application \"Terminal\" to do script \"cd \\\"\(p)\\\"\""
-        if let appleScript = NSAppleScript(source: script) {
-            var error: NSDictionary?
-            appleScript.executeAndReturnError(&error)
-            if error == nil {
-                showToast("✔ 已在終端機中開啟專案")
-            }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-a", "Terminal", p]
+        do {
+            try process.run()
+            showToast("✔ 已在終端機中開啟專案")
+        } catch {
+            showToast("開啟終端機失敗: \(error.localizedDescription)")
         }
     }
 
@@ -1704,8 +1941,10 @@ public class DaemonClient: ObservableObject {
             targetPath = "\(home)/.config/opencode"
         case "antigravity":
             targetPath = "\(home)/.gemini/antigravity"
-        case "claude":
+        case "claude", "claude_desktop":
             targetPath = "\(home)/Library/Application Support/Claude"
+        case "claude_code":
+            targetPath = "\(home)/.claude"
         case "cursor":
             targetPath = "\(home)/.cursor"
         case "windsurf":

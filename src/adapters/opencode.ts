@@ -1,10 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions } from './base.js';
 import { CanonicalMcpServer, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
+import {
+  ensureSkillFrontmatter,
+  readSkillsFromParentDir,
+  redirectSkillsDirToHub,
+  resolveSkillDirEntry,
+} from '../core/skill_hub.js';
 
 export class OpenCodeAdapter extends AgentAdapter {
   readonly id = 'opencode';
@@ -52,10 +58,9 @@ export class OpenCodeAdapter extends AgentAdapter {
       }
     }
 
-    if (installed && fs.existsSync(skillsPath)) {
+    if (installed) {
       try {
-        const entries = fs.readdirSync(skillsPath, { withFileTypes: true });
-        skillCount = entries.filter((e: fs.Dirent) => e.isDirectory()).length;
+        skillCount = this.readSkills().length;
       } catch {
         // ignore
       }
@@ -170,68 +175,28 @@ export class OpenCodeAdapter extends AgentAdapter {
   }
 
   readSkills(): CanonicalSkill[] {
-    const skillsPath = this.getSkillsPath();
-    if (!fs.existsSync(skillsPath)) return [];
-
-    const entries = fs.readdirSync(skillsPath, { withFileTypes: true });
-    const skills: CanonicalSkill[] = [];
-
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const skillName = entry.name;
-        const skillDir = path.join(skillsPath, skillName);
-        const skillMd = path.join(skillDir, 'SKILL.md');
-
-        let content = '';
-        if (fs.existsSync(skillMd)) {
-          content = fs.readFileSync(skillMd, 'utf8');
-        } else {
-          const sub = fs.readdirSync(skillDir);
-          const md = sub.find((f: string) => f.endsWith('.md'));
-          if (md) {
-            content = fs.readFileSync(path.join(skillDir, md), 'utf8');
-          }
-        }
-
-        // Subfiles
-        const files: Record<string, string> = {};
-        const collectFiles = (curDir: string, relPrefix = '') => {
-          const items = fs.readdirSync(curDir, { withFileTypes: true });
-          for (const item of items) {
-            const relPath = relPrefix ? `${relPrefix}/${item.name}` : item.name;
-            const fullPath = path.join(curDir, item.name);
-            if (item.isDirectory()) {
-              collectFiles(fullPath, relPath);
-            } else if (item.isFile() && relPath !== 'SKILL.md') {
-              try {
-                files[relPath] = fs.readFileSync(fullPath, 'utf8');
-              } catch {
-                // ignore
-              }
-            }
-          }
-        };
-        collectFiles(skillDir);
-
-        skills.push({
-          name: skillName,
-          content,
-          files: Object.keys(files).length > 0 ? files : undefined,
-        });
-      }
-    }
-
-    return skills;
+    return readSkillsFromParentDir(this.getSkillsPath());
   }
 
   writeSkills(skills: CanonicalSkill[], options: WriteOptions = {}): void {
     const skillsPath = this.getSkillsPath();
+    const parentInfo = resolveSkillDirEntry(skillsPath);
+    if (parentInfo.isBrokenSymlink) {
+      fs.unlinkSync(skillsPath);
+    }
     if (!fs.existsSync(skillsPath)) {
       fs.mkdirSync(skillsPath, { recursive: true });
     }
 
     for (const skill of skills) {
       const skillDir = path.join(skillsPath, skill.name);
+      const entryInfo = resolveSkillDirEntry(skillDir);
+      if (entryInfo.isDir && entryInfo.isSymlink) {
+        continue;
+      }
+      if (entryInfo.isBrokenSymlink) {
+        fs.unlinkSync(skillDir);
+      }
       if (!fs.existsSync(skillDir)) {
         fs.mkdirSync(skillDir, { recursive: true });
       }
@@ -240,11 +205,17 @@ export class OpenCodeAdapter extends AgentAdapter {
       if (options.backup && fs.existsSync(skillMd)) {
         createBackup(skillMd);
       }
-      fs.writeFileSync(skillMd, skill.content || '', 'utf8');
+      fs.writeFileSync(
+        skillMd,
+        ensureSkillFrontmatter(skill.name, skill.content || '', skill.description),
+        'utf8'
+      );
 
       if (skill.files) {
+        const resolvedBase = path.resolve(skillDir) + path.sep;
         for (const [relPath, content] of Object.entries(skill.files)) {
-          const fullPath = path.join(skillDir, relPath);
+          const fullPath = path.resolve(skillDir, relPath);
+          if (!fullPath.startsWith(resolvedBase)) continue;
           const parent = path.dirname(fullPath);
           if (!fs.existsSync(parent)) {
             fs.mkdirSync(parent, { recursive: true });
@@ -253,5 +224,62 @@ export class OpenCodeAdapter extends AgentAdapter {
         }
       }
     }
+  }
+
+  syncSkillHub(
+    hubSkillsDir: string,
+    _skills: CanonicalSkill[],
+    context: SkillHubSyncContext
+  ): SkillHubSyncAdapterResult {
+    const skillsDir = this.getSkillsPath();
+    const redirected = redirectSkillsDirToHub(skillsDir, hubSkillsDir);
+
+    // Register `skills.paths` in opencode.json / opencode.jsonc idempotently
+    const configPath = this.getConfigPath();
+    const parentDir = path.dirname(configPath);
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
+
+    let existingRaw = '';
+    let existingConfig: Record<string, any> = {
+      $schema: 'https://opencode.ai/config.json',
+    };
+    if (fs.existsSync(configPath)) {
+      existingRaw = fs.readFileSync(configPath, 'utf8');
+      existingConfig = parseJsonSafe<Record<string, any>>(existingRaw, existingConfig);
+    }
+
+    const currentSkillsBlock = existingConfig.skills;
+    let existingPaths: string[] = [];
+    if (Array.isArray(currentSkillsBlock)) {
+      existingPaths = currentSkillsBlock.filter((p): p is string => typeof p === 'string');
+    } else if (currentSkillsBlock && typeof currentSkillsBlock === 'object') {
+      if (Array.isArray(currentSkillsBlock.paths)) {
+        existingPaths = currentSkillsBlock.paths.filter((p: unknown): p is string => typeof p === 'string');
+      }
+    }
+
+    if (!existingPaths.includes(hubSkillsDir)) {
+      existingPaths = [hubSkillsDir, ...existingPaths];
+    }
+
+    const nextSkillsObj =
+      currentSkillsBlock && typeof currentSkillsBlock === 'object' && !Array.isArray(currentSkillsBlock)
+        ? { ...currentSkillsBlock, paths: existingPaths }
+        : { paths: existingPaths };
+
+    existingConfig.skills = nextSkillsObj;
+    const nextRaw = stringifyJson(existingConfig);
+    if (nextRaw !== existingRaw) {
+      if (context.writeOptions?.backup && fs.existsSync(configPath)) {
+        createBackup(configPath);
+      }
+      fs.writeFileSync(configPath, nextRaw, 'utf8');
+    }
+
+    return {
+      redirectedPaths: redirected ? [skillsDir] : [],
+    };
   }
 }

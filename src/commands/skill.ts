@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from '../core/config.js';
 import { VaultManager } from '../core/vault.js';
+import {
+  SkillHub,
+  ensureSkillFrontmatter,
+  resolveSkillDirEntry,
+} from '../core/skill_hub.js';
+import { AdapterRegistry } from '../adapters/registry.js';
 import { logger } from '../utils/logger.js';
 import pc from 'picocolors';
 
@@ -41,88 +47,77 @@ export function skillAddCommand(skillSourcePath: string, options: { vault?: stri
   }
 
   const stat = fs.statSync(resolved);
-  let skillName = options.name;
+  const hubSkillsDir = path.join(vaultPath, 'skills');
+  if (!fs.existsSync(hubSkillsDir)) {
+    fs.mkdirSync(hubSkillsDir, { recursive: true });
+  }
 
   if (stat.isDirectory()) {
     const finalName = options.name || path.basename(resolved);
-    const skillMd = path.join(resolved, 'SKILL.md');
-    let content = '';
-    if (fs.existsSync(skillMd)) {
-      content = fs.readFileSync(skillMd, 'utf8');
+    const destSkillDir = path.join(hubSkillsDir, finalName);
+    const destInfo = resolveSkillDirEntry(destSkillDir);
+    if (destInfo.isSymlink || destInfo.isBrokenSymlink) {
+      fs.unlinkSync(destSkillDir);
+    }
+    if (path.resolve(resolved) !== path.resolve(destSkillDir)) {
+      fs.cpSync(resolved, destSkillDir, { recursive: true, dereference: true, force: true });
+    }
+
+    const skillMdPath = path.join(destSkillDir, 'SKILL.md');
+    let rawContent = '';
+    if (fs.existsSync(skillMdPath)) {
+      rawContent = fs.readFileSync(skillMdPath, 'utf8');
     } else {
-      const files = fs.readdirSync(resolved);
-      const md = files.find((f: string) => f.endsWith('.md'));
+      const md = fs.readdirSync(destSkillDir).find((f: string) => f.endsWith('.md'));
       if (md) {
-        content = fs.readFileSync(path.join(resolved, md), 'utf8');
+        rawContent = fs.readFileSync(path.join(destSkillDir, md), 'utf8');
       }
     }
+    fs.writeFileSync(skillMdPath, ensureSkillFrontmatter(finalName, rawContent), 'utf8');
 
-    const subfiles: Record<string, string> = {};
-    const collectFiles = (curDir: string, relPrefix = '') => {
-      const items = fs.readdirSync(curDir, { withFileTypes: true });
-      for (const item of items) {
-        const relPath = relPrefix ? `${relPrefix}/${item.name}` : item.name;
-        const fullPath = path.join(curDir, item.name);
-        if (item.isDirectory()) {
-          collectFiles(fullPath, relPath);
-        } else if (item.isFile() && relPath !== 'SKILL.md') {
-          try {
-            subfiles[relPath] = fs.readFileSync(fullPath, 'utf8');
-          } catch {
-            // ignore
-          }
-        }
-      }
-    };
-    collectFiles(resolved);
-
-    const skills = vault.readSkills();
-    const existingIdx = skills.findIndex((s) => s.name === finalName);
-    const newSkill = {
-      name: finalName,
-      content,
-      files: Object.keys(subfiles).length > 0 ? subfiles : undefined,
-    };
-
-    if (existingIdx !== -1) {
-      skills[existingIdx] = newSkill;
-    } else {
-      skills.push(newSkill);
-    }
-
-    vault.writeSkills(skills);
-    logger.success(`Skill '${pc.bold(finalName)}' imported into vault.`);
+    const hub = new SkillHub(vaultPath, AdapterRegistry.getInstalled());
+    hub.reconcile({ backup: config.autoBackup });
+    logger.success(`Skill '${pc.bold(finalName)}' imported into canonical hub and linked to agents.`);
   } else {
     // Single markdown file
     const finalName = options.name || path.basename(resolved, path.extname(resolved));
     const content = fs.readFileSync(resolved, 'utf8');
-    const skills = vault.readSkills();
-    const existingIdx = skills.findIndex((s) => s.name === finalName);
-    const newSkill = { name: finalName, content };
-
-    if (existingIdx !== -1) {
-      skills[existingIdx] = newSkill;
-    } else {
-      skills.push(newSkill);
+    const destSkillDir = path.join(hubSkillsDir, finalName);
+    const destInfo = resolveSkillDirEntry(destSkillDir);
+    if (destInfo.isSymlink || destInfo.isBrokenSymlink) {
+      fs.unlinkSync(destSkillDir);
     }
+    fs.mkdirSync(destSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(destSkillDir, 'SKILL.md'),
+      ensureSkillFrontmatter(finalName, content),
+      'utf8'
+    );
 
-    vault.writeSkills(skills);
-    logger.success(`Skill '${pc.bold(finalName)}' imported into vault.`);
+    const hub = new SkillHub(vaultPath, AdapterRegistry.getInstalled());
+    hub.reconcile({ backup: config.autoBackup });
+    logger.success(`Skill '${pc.bold(finalName)}' imported into canonical hub and linked to agents.`);
   }
-
-  console.log(pc.dim('Run `skillmcpsync apply` or `skillmcpsync sync` to distribute.'));
 }
 
 export function skillRemoveCommand(skillName: string, options: { vault?: string }): void {
   const config = loadConfig();
   const vaultPath = options.vault || config.vaultPath;
   const vaultDir = path.join(vaultPath, 'skills', skillName);
+  const info = resolveSkillDirEntry(vaultDir);
 
-  if (!fs.existsSync(vaultDir)) {
+  if (!info.exists && !info.isBrokenSymlink) {
     logger.warn(`Skill '${skillName}' not found in vault.`);
     return;
   }
 
-  fs.rmSync(vaultDir, { recursive: true, force: true });
-  logger.success(`Removed skill '${pc.bold(skillName)}' from vault.`);
+  if (info.isSymlink || info.isBrokenSymlink) {
+    fs.unlinkSync(vaultDir);
+  } else {
+    fs.rmSync(vaultDir, { recursive: true, force: true });
+  }
+
+  const hub = new SkillHub(vaultPath, AdapterRegistry.getInstalled());
+  hub.reconcile({ backup: config.autoBackup });
+  logger.success(`Removed skill '${pc.bold(skillName)}' from canonical hub.`);
 }

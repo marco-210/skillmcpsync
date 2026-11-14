@@ -13,6 +13,11 @@ import {
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { SecretManager } from './secrets.js';
 import { GitManager } from './git.js';
+import {
+  ensureSkillFrontmatter,
+  readSkillsFromParentDir,
+  resolveSkillDirEntry,
+} from './skill_hub.js';
 
 export interface VaultData {
   manifest: VaultManifest;
@@ -111,13 +116,14 @@ export class VaultManager {
       fs.writeFileSync(memoryPath, stringifyJson(defaultMemory), 'utf8');
     }
 
-    // Default memory/acl.json
+        // Default memory/acl.json
     const aclPath = path.join(this.vaultPath, 'memory', 'acl.json');
     if (!fs.existsSync(aclPath)) {
       const defaultAcl: Record<string, Record<string, Permission>> = {
         researcher: { research: 'read_write', code: 'read', review: 'read', shared: 'read_write' },
         coder: { code: 'read_write', research: 'read', review: 'read', shared: 'read_write' },
         reviewer: { review: 'read_write', research: 'read', code: 'read', shared: 'read_write' },
+        system: { '*': 'read_write' },
       };
       fs.writeFileSync(aclPath, stringifyJson(defaultAcl), 'utf8');
     }
@@ -172,58 +178,7 @@ export class VaultManager {
 
   readSkills(): CanonicalSkill[] {
     const skillsDir = path.join(this.vaultPath, 'skills');
-    if (!fs.existsSync(skillsDir)) return [];
-
-    const entries = fs.readdirSync(skillsDir, { withFileTypes: true });
-    const skills: CanonicalSkill[] = [];
-
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const skillName = entry.name;
-        const skillFolder = path.join(skillsDir, skillName);
-        const skillMdPath = path.join(skillFolder, 'SKILL.md');
-        let content = '';
-
-        if (fs.existsSync(skillMdPath)) {
-          content = fs.readFileSync(skillMdPath, 'utf8');
-        } else {
-          // If no SKILL.md, look for any .md file
-          const subFiles = fs.readdirSync(skillFolder);
-          const mdFile = subFiles.find((f: string) => f.endsWith('.md'));
-          if (mdFile) {
-            content = fs.readFileSync(path.join(skillFolder, mdFile), 'utf8');
-          }
-        }
-
-        // Read all helper files inside skill directory
-        const files: Record<string, string> = {};
-        const collectFiles = (curDir: string, relPrefix = '') => {
-          const items = fs.readdirSync(curDir, { withFileTypes: true });
-          for (const item of items) {
-            const relPath = relPrefix ? `${relPrefix}/${item.name}` : item.name;
-            const fullPath = path.join(curDir, item.name);
-            if (item.isDirectory()) {
-              collectFiles(fullPath, relPath);
-            } else if (item.isFile() && relPath !== 'SKILL.md') {
-              try {
-                files[relPath] = fs.readFileSync(fullPath, 'utf8');
-              } catch {
-                // Ignore binary read error if any
-              }
-            }
-          }
-        };
-        collectFiles(skillFolder);
-
-        skills.push({
-          name: skillName,
-          content,
-          files: Object.keys(files).length > 0 ? files : undefined,
-        });
-      }
-    }
-
-    return skills;
+    return readSkillsFromParentDir(skillsDir);
   }
 
   writeSkills(skills: CanonicalSkill[]): void {
@@ -234,16 +189,33 @@ export class VaultManager {
 
     for (const skill of skills) {
       const skillFolder = path.join(skillsDir, skill.name);
+      const entryInfo = resolveSkillDirEntry(skillFolder);
+
+      // Preserve valid plugin symlinks without mutating the external plugin target
+      if (entryInfo.isDir && entryInfo.isSymlink) {
+        continue;
+      }
+      if (entryInfo.isBrokenSymlink) {
+        fs.unlinkSync(skillFolder);
+      }
+
       if (!fs.existsSync(skillFolder)) {
         fs.mkdirSync(skillFolder, { recursive: true });
       }
 
       const skillMd = path.join(skillFolder, 'SKILL.md');
-      fs.writeFileSync(skillMd, skill.content || '', 'utf8');
+      const normalizedContent = ensureSkillFrontmatter(
+        skill.name,
+        skill.content || '',
+        skill.description
+      );
+      fs.writeFileSync(skillMd, normalizedContent, 'utf8');
 
       if (skill.files) {
+        const resolvedBase = path.resolve(skillFolder) + path.sep;
         for (const [relPath, content] of Object.entries(skill.files)) {
-          const fullPath = path.join(skillFolder, relPath);
+          const fullPath = path.resolve(skillFolder, relPath);
+          if (!fullPath.startsWith(resolvedBase)) continue;
           const parent = path.dirname(fullPath);
           if (!fs.existsSync(parent)) {
             fs.mkdirSync(parent, { recursive: true });
@@ -289,18 +261,11 @@ export class VaultManager {
 
   updateEnvTemplate(secretManager: SecretManager): string[] {
     const servers = this.readMcpServers();
-    const skills = this.readSkills();
-    const rules = this.readRules();
-
-    const placeholders = secretManager.findPlaceholders({
-      servers,
-      skills,
-      rules,
-    });
+    const placeholders = secretManager.findPlaceholders({ servers });
 
     const envTemplatePath = path.join(this.vaultPath, 'env.template');
     const lines = [
-      '# Required environment variables for synced MCP servers & skills',
+      '# Required environment variables for synced MCP servers',
       '# Copy this file to ~/.config/skillmcpsync/.env and populate your secrets.',
       '',
     ];

@@ -1,0 +1,123 @@
+================================================================================
+TECHNICAL PROPOSAL: Canonical Skill Hub & Cross-Agent Zero-Copy Synchronization
+Project: skillmcpsync (AgentHub)
+Date: 2026-11-14
+Architecture Mode: Canonical Hub + Native Pointers/Symlinks + Thin Index Bridge
+================================================================================
+
+1. PROBLEM STATEMENT & VERIFIED ROOT CAUSES
+--------------------------------------------------------------------------------
+Cross-agent skill synchronization previously relied on an N*M UTF-8 copy model
+(`readSkills()` -> in-memory string map -> `writeSkills()`), which failed across
+installed coding agents due to six concrete root causes:
+
+  RC-1. Wrong Antigravity Global Paths & Unscanned Plugins:
+        `AntigravityAdapter` read/wrote `~/.gemini/antigravity/skills`, whereas
+        Antigravity discovers global skills via `~/.gemini/config/` (`skills/`,
+        `skills.json`, and `plugins/*/skills/`). Installed plugin skills (such
+        as the 58 `pstack` skills) were never discovered or shared with Claude
+        Code or OpenCode.
+
+  RC-2. Broken Symlink Poisoning & `mkdirSync` EEXIST Crash:
+        A broken symlink (`~/.gemini/antigravity/skills/animate-css`) caused
+        `readSkills()` to emit empty `content: ""`, overwriting intact `SKILL.md`
+        files in `~/AgentHub/skills` and `~/.config/opencode/skills` with 0 bytes.
+        On write-back, `fs.existsSync()` returned `false` on the broken symlink,
+        causing `fs.mkdirSync()` to throw `EEXIST` and abort skill propagation.
+
+  RC-3. Symlinked Directories Ignored by `Dirent.isDirectory()`:
+        `ClaudeCodeAdapter`, `OpenCodeAdapter`, and `VaultManager` checked only
+        `entry.isDirectory()` (which returns `false` for symbolic links), hiding
+        symlinked skills from status and export.
+
+  RC-4. Un-normalized `SKILL.md` YAML Frontmatter:
+        Antigravity and OpenCode drop any `SKILL.md` lacking frontmatter with
+        `name` matching the directory name and a non-empty `description`, while
+        Claude Code accepts raw Markdown without frontmatter.
+
+  RC-5. Binary Corruption, Permission Stripping & Zombie Deletions:
+        Copying helper files via `readFileSync(..., 'utf8')` corrupted binary
+        assets, stripped executable bits (`chmod +x`) on `scripts/*.sh`, and left
+        deleted skills stranded across other agent directories.
+
+  RC-6. Missing Cursor & Windsurf Skill Bridges:
+        `CursorAdapter` and `WindsurfAdapter` had no skill sync implementation;
+        neither agent scans `skills/*/SKILL.md` directories natively.
+
+2. ARCHITECTURE OVERVIEW (CANONICAL SKILL HUB)
+--------------------------------------------------------------------------------
+All skills are consolidated into a single canonical directory:
+  `<vaultPath>/skills` (default: `~/AgentHub/skills`)
+
+                  +---------------------------------------+
+                  |   Canonical Skill Hub                 |
+                  |   ~/AgentHub/skills/<skill>/SKILL.md  |
+                  |   - Standalone dirs (normalized YAML) |
+                  |   - Plugin symlinks (-> plugins/*)    |
+                  +-------------------+-------------------+
+                                      |
+        +-----------------------------+-----------------------------+
+        |                             |                             |
+        v                             v                             v
+  [Directory Symlinks]       [Native JSON Manifests]      [Thin Index Bridges]
+  - ~/.claude/skills         - ~/.gemini/config/          - ~/.cursor/rules/
+  - ~/.config/opencode/skills    skills.json (with          agenthub-skills.mdc
+  - ~/.agents/skills             plugin `exclude` list)   - ~/.codeium/windsurf/
+  - ~/.gemini/antigravity/   - ~/.config/opencode/          memories/global_rules.md
+    skills & ~/.gemini/skills    opencode.json (`skills`)   (delimited catalog)
+
+3. MODULE DESIGN & DATA FLOW
+--------------------------------------------------------------------------------
+A. New Core Module: `src/core/skill_hub.ts`
+   - `resolveSkillDirEntry(entryPath)`:
+     Uses `fs.lstatSync` + `fs.statSync` to distinguish real directories, valid
+     directory symlinks, and broken symlinks.
+   - `ensureSkillFrontmatter(skillName, rawContent, fallbackDesc)`:
+     Idempotently guarantees valid YAML frontmatter (`name` == folder name and
+     non-empty `description`) while preserving existing multi-line YAML fields
+     (`>-`, `|`, `metadata`, `tags`, `disable-model-invocation`).
+   - `extractSkillDescription(rawContent)`:
+     Extracts clean single-line descriptions from YAML frontmatter or Markdown.
+   - `SkillHub.reconcile(options)`:
+     1. Prunes broken symlinks in `<vaultPath>/skills` (self-heals uninstalled
+        plugins).
+     2. Harvests standalone skill directories from active adapters (recovering
+        0-byte `SKILL.md` files from non-empty copies via `fs.cpSync` with
+        `dereference: true` to preserve binaries and executable modes).
+     3. Normalizes `SKILL.md` frontmatter on standalone hub directories without
+        mutating external plugin symlink targets.
+     4. Symlinks discovered plugin skills (`~/.gemini/config/plugins/*/skills/*`,
+        `~/.claude/plugins/*/skills/*`) into `<vaultPath>/skills/<name>` when
+        not already present as non-empty standalone skills.
+     5. Redirects skill-native agent folders to `<vaultPath>/skills` via atomic
+        directory symlinks, updates `~/.gemini/config/skills.json` (excluding
+        names already provided by active Antigravity plugins to avoid duplicate
+        loading), updates OpenCode `skills.paths`, and writes Cursor/Windsurf
+        progressive-disclosure skill index files.
+
+B. Adapter & Vault Updates:
+   - `src/adapters/base.ts`: Optional `getSkillsPath()`, `getLegacySkillPaths()`,
+     `getPluginSkillsDirs()`, and `syncSkillHub(...)` hooks.
+   - `src/core/vault.ts`: Symlink-aware `readSkills()`, binary-safe subfile
+     reads, and symlink-target write protection in `writeSkills()`.
+   - `src/adapters/{antigravity,claude_code,opencode,cursor,windsurf}.ts`:
+     Implement `syncSkillHub`, symlink-safe `readSkills()` / `getStatus()`, and
+     auto-exclude generated skill-catalog blocks from `readRules()` so rules
+     round-trip idempotently.
+
+C. CLI, Daemon & macOS App Integration:
+   - `export.ts`, `apply.ts`, `sync.ts`, `sync_manager.ts`: Invoke `SkillHub`
+     reconciliation so CLI, Daemon `/api/sync`, and macOS App share one engine.
+   - `status.ts`: Report skill drift alongside MCP server drift.
+   - `macos/AgentHub/DaemonClient.swift`: Scan plugin skills, resolve symlinked
+     hub counts, parse YAML descriptions, and reflect Antigravity `skills.json`
+     and Cursor/Windsurf bridged counts.
+
+4. IDEMPOTENCY & SAFETY GUARANTEES
+--------------------------------------------------------------------------------
+- Running `reconcile()` N times in a row converges to the exact same filesystem
+  state with zero duplicate entries, zero backup spam, and zero mutation of
+  read-only plugin files.
+- All unit and E2E tests inject isolated `os.tmpdir()` paths and mock adapters,
+  guaranteeing zero side effects on host `~/` configurations during `npm test`.
+================================================================================

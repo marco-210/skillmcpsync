@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, WriteOptions } from './base.js';
-import { CanonicalMcpServer, CanonicalRule, AgentStatus } from '../core/types.js';
+import { AgentAdapter, SkillHubSyncContext, WriteOptions } from './base.js';
+import { CanonicalMcpServer, CanonicalRule, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
+import { extractSkillDescription } from '../core/skill_hub.js';
+
+const CURSOR_SKILL_INDEX_FILE = 'agenthub-skills.mdc';
 
 export class CursorAdapter extends AgentAdapter {
   readonly id = 'cursor';
@@ -20,6 +23,21 @@ export class CursorAdapter extends AgentAdapter {
 
   getRulesPath(): string {
     return path.join(this.getCursorDir(), 'rules');
+  }
+
+  private getSkillIndexPath(): string {
+    return path.join(this.getRulesPath(), CURSOR_SKILL_INDEX_FILE);
+  }
+
+  private readBridgedSkillCount(): number {
+    const indexPath = this.getSkillIndexPath();
+    if (!fs.existsSync(indexPath)) return 0;
+    try {
+      const raw = fs.readFileSync(indexPath, 'utf8');
+      return raw.split(/\r?\n/).filter((l) => l.startsWith('- **')).length;
+    } catch {
+      return 0;
+    }
   }
 
   isInstalled(): boolean {
@@ -39,6 +57,7 @@ export class CursorAdapter extends AgentAdapter {
     const rulesPath = this.getRulesPath();
     let mcpCount = 0;
     let ruleCount = 0;
+    let skillCount = 0;
 
     if (installed && fs.existsSync(configPath)) {
       try {
@@ -52,7 +71,13 @@ export class CursorAdapter extends AgentAdapter {
     if (installed && fs.existsSync(rulesPath)) {
       try {
         const entries = fs.readdirSync(rulesPath);
-        ruleCount = entries.filter((e: string) => e.endsWith('.mdc') || e.endsWith('.md')).length;
+        ruleCount = entries.filter(
+          (e: string) =>
+            (e.endsWith('.mdc') || e.endsWith('.md')) &&
+            e !== CURSOR_SKILL_INDEX_FILE &&
+            e !== 'agenthub-skills.md'
+        ).length;
+        skillCount = this.readBridgedSkillCount();
       } catch {
         // ignore
       }
@@ -63,9 +88,10 @@ export class CursorAdapter extends AgentAdapter {
       name: this.name,
       installed,
       configPath,
+      skillsPath: this.getSkillIndexPath(),
       rulesPath,
       mcpCount,
-      skillCount: 0,
+      skillCount,
       ruleCount,
     };
   }
@@ -83,14 +109,18 @@ export class CursorAdapter extends AgentAdapter {
     for (const [name, s] of Object.entries(mcpServers)) {
       if (typeof s !== 'object' || s === null) continue;
       const srv = s as Record<string, any>;
+      const url = srv.url || srv.serverUrl;
+      const isRemote = srv.type === 'remote' || Boolean(url);
 
       result[name] = {
         name,
-        type: 'stdio',
+        type: isRemote ? 'remote' : 'stdio',
         command: srv.command,
-        args: Array.isArray(srv.args) ? srv.args : [],
+        args: Array.isArray(srv.args) ? srv.args : isRemote ? undefined : [],
+        url,
         env: srv.env,
-        enabled: true,
+        headers: srv.headers,
+        enabled: srv.enabled !== false,
       };
     }
 
@@ -122,11 +152,18 @@ export class CursorAdapter extends AgentAdapter {
 
     for (const [name, s] of Object.entries(servers)) {
       if (s.enabled === false) continue;
-      mcpServers[name] = {
-        command: s.command || 'npx',
-        args: s.args || [],
-        ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
-      };
+      if (s.type === 'remote' || (s.url && !s.command)) {
+        mcpServers[name] = {
+          url: s.url,
+          ...(s.headers ? { headers: s.headers } : {}),
+        };
+      } else {
+        mcpServers[name] = {
+          command: s.command || 'npx',
+          args: s.args || [],
+          ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
+        };
+      }
     }
 
     existingConfig.mcpServers = mcpServers;
@@ -141,6 +178,7 @@ export class CursorAdapter extends AgentAdapter {
     const rules: CanonicalRule[] = [];
 
     for (const entry of entries) {
+      if (entry === CURSOR_SKILL_INDEX_FILE || entry === 'agenthub-skills.md') continue;
       if (entry.endsWith('.mdc') || entry.endsWith('.md')) {
         const fullPath = path.join(rulesPath, entry);
         const content = fs.readFileSync(fullPath, 'utf8');
@@ -161,11 +199,63 @@ export class CursorAdapter extends AgentAdapter {
     }
 
     for (const rule of rules) {
+      if (rule.name === 'agenthub-skills') continue;
       const fullPath = path.join(rulesPath, `${rule.name}.mdc`);
       if (options.backup && fs.existsSync(fullPath)) {
         createBackup(fullPath);
       }
       fs.writeFileSync(fullPath, rule.content, 'utf8');
+    }
+  }
+
+  syncSkillHub(
+    hubSkillsDir: string,
+    skills: CanonicalSkill[],
+    context: SkillHubSyncContext
+  ): void {
+    const rulesPath = this.getRulesPath();
+    const indexPath = this.getSkillIndexPath();
+
+    if (skills.length === 0) {
+      if (fs.existsSync(indexPath)) {
+        fs.unlinkSync(indexPath);
+      }
+      return;
+    }
+
+    if (!fs.existsSync(rulesPath)) {
+      fs.mkdirSync(rulesPath, { recursive: true });
+    }
+
+    const lines = [
+      '---',
+      'description: Unified AgentHub Skills Catalog — read the matching SKILL.md from the canonical AgentHub folder when relevant',
+      'alwaysApply: false',
+      '---',
+      '',
+      '# AgentHub Synced Skills Catalog',
+      '',
+      'When a task matches any skill listed below, read its `SKILL.md` file directly from the canonical AgentHub skills folder before proceeding:',
+      '',
+    ];
+
+    for (const skill of [...skills].sort((a, b) => a.name.localeCompare(b.name))) {
+      const desc =
+        skill.description ||
+        extractSkillDescription(skill.content) ||
+        `Workflow instructions for ${skill.name}`;
+      const skillMdPath = path.join(hubSkillsDir, skill.name, 'SKILL.md');
+      lines.push(`- **${skill.name}** (\`${skillMdPath}\`): ${desc}`);
+    }
+    lines.push('');
+
+    const nextContent = lines.join('\n');
+    const prevContent = fs.existsSync(indexPath) ? fs.readFileSync(indexPath, 'utf8') : '';
+    if (nextContent !== prevContent) {
+      if (context.writeOptions?.backup && fs.existsSync(indexPath)) {
+        createBackup(indexPath);
+      }
+      fs.writeFileSync(indexPath, nextContent, 'utf8');
     }
   }
 }

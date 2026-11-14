@@ -59,8 +59,14 @@ export async function statusCommand(options: StatusOptions): Promise<void> {
   if (skills.length === 0) {
     console.log(pc.dim('    (None)'));
   } else {
-    for (const s of skills) {
+    const preview = skills.slice(0, 12);
+    for (const s of preview) {
       console.log(`    - ${pc.bold(s.name)}`);
+    }
+    if (skills.length > preview.length) {
+      console.log(
+        pc.dim(`    ... and ${skills.length - preview.length} more (run \`skillmcpsync skill list\` for full catalog)`)
+      );
     }
   }
 
@@ -121,11 +127,21 @@ export async function statusCommand(options: StatusOptions): Promise<void> {
         const missingInAgent = Array.from(vaultServerNames).filter((n) => !localServerNames.has(n));
         const missingInVault = Array.from(localServerNames).filter((n) => !vaultServerNames.has(n));
 
+        const missingSkills =
+          adapter.syncSkillHub || adapter.readSkills
+            ? Math.max(0, skills.length - status.skillCount)
+            : 0;
+
         if (missingInAgent.length > 0) {
           console.log(
             `    ${pc.yellow('Drift:')} Missing ${missingInAgent.length} server(s) from vault: ${pc.yellow(
               missingInAgent.join(', ')
             )}`
+          );
+        }
+        if (missingSkills > 0) {
+          console.log(
+            `    ${pc.yellow('Drift:')} Missing ${missingSkills} skill(s) from canonical hub`
           );
         }
         if (missingInVault.length > 0) {
@@ -135,7 +151,7 @@ export async function statusCommand(options: StatusOptions): Promise<void> {
             )}`
           );
         }
-        if (missingInAgent.length === 0 && missingInVault.length === 0) {
+        if (missingInAgent.length === 0 && missingInVault.length === 0 && missingSkills === 0) {
           console.log(`    ${pc.green('Status: In sync with vault')}`);
         }
       } catch {
@@ -148,7 +164,7 @@ export async function statusCommand(options: StatusOptions): Promise<void> {
 
   // 4. Required Secrets Status
   const secretManager = new SecretManager(config.envFile);
-  const placeholders = secretManager.findPlaceholders({ servers, skills, rules });
+  const placeholders = secretManager.findPlaceholders({ servers });
 
   console.log(pc.bold('Environment Variables:'));
   if (placeholders.length === 0) {
