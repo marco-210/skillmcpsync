@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions, readExistingJsonConfig, resolveSkillDirSafe } from './base.js';
 import { CanonicalMcpServer, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
@@ -138,13 +138,15 @@ export class ClaudeCodeAdapter extends AgentAdapter {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    let existingConfig: Record<string, any> = {};
-    if (fs.existsSync(configPath)) {
+    const existing = readExistingJsonConfig(configPath);
+    let existingConfig: Record<string, any>;
+    if (existing) {
       if (options.backup) {
         createBackup(configPath);
       }
-      const raw = fs.readFileSync(configPath, 'utf8');
-      existingConfig = parseJsonSafe<Record<string, any>>(raw, {});
+      existingConfig = existing;
+    } else {
+      existingConfig = {};
     }
 
     const key = existingConfig.mcp_servers ? 'mcp_servers' : 'mcpServers';
@@ -188,7 +190,7 @@ export class ClaudeCodeAdapter extends AgentAdapter {
     }
 
     for (const skill of skills) {
-      const skillDir = path.join(skillsPath, skill.name);
+      const skillDir = resolveSkillDirSafe(skillsPath, skill.name);
       const entryInfo = resolveSkillDirEntry(skillDir);
       if (entryInfo.isDir && entryInfo.isSymlink) {
         continue;

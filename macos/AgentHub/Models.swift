@@ -215,13 +215,18 @@ public struct ProjectCognitiveSectors: Hashable {
 }
 
 public struct ProjectActionItem: Identifiable, Codable, Hashable {
-    public var id: String { "\(timestampStr)_\(agent)_\(summary.prefix(20))" }
+    /// Stable unique identity (UUID) so two actions with the same timestamp/agent/summary never collide.
+    public var id: String = UUID().uuidString
     public var timestampStr: String
     public var agent: String
     public var summary: String
     public var filesTouched: [String]
     public var keyDecisions: [String]
     public var tags: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case timestampStr, agent, summary, filesTouched, keyDecisions, tags
+    }
 
     public init(
         timestampStr: String = "",

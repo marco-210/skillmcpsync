@@ -13,8 +13,10 @@ export interface SyncOptions {
   message?: string;
   vault?: string;
   agents?: string[];
-  noPush?: boolean;
-  noPull?: boolean;
+  /** Commander sets this to `false` when `--no-push` is passed. */
+  push?: boolean;
+  /** Commander sets this to `false` when `--no-pull` is passed. */
+  pull?: boolean;
   conflictStrategy?: ConflictStrategy;
 }
 
@@ -32,7 +34,7 @@ export async function syncCommand(options: SyncOptions): Promise<void> {
   const totalSteps = 5;
 
   // Step 1: Pull remote changes
-  if (isGit && remote && !options.noPull) {
+  if (isGit && remote && options.pull !== false) {
     logger.step(1, totalSteps, `Pulling latest changes from remote (${remote})...`);
     const branch = GitManager.getBranch(vaultPath);
     const pullRes = GitManager.pull(vaultPath, 'origin', branch);
@@ -112,7 +114,7 @@ export async function syncCommand(options: SyncOptions): Promise<void> {
       logger.dim('No changes to commit.');
     }
 
-    if (remote && !options.noPush) {
+    if (remote && options.push !== false) {
       const currentStatus = GitManager.status(vaultPath);
       if (currentStatus.ahead > 0) {
         logger.info(`Pushing ${currentStatus.ahead} commit(s) to remote...`);

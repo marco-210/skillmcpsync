@@ -10,6 +10,7 @@ import { ClaudeCodeAdapter } from '../src/adapters/claude_code.js';
 import { CursorAdapter } from '../src/adapters/cursor.js';
 import { WindsurfAdapter } from '../src/adapters/windsurf.js';
 import { CanonicalMcpServer } from '../src/core/types.js';
+import { memoryWriteCommand } from '../src/commands/memory.js';
 
 test('Adapters - Translation and merging', async (t) => {
   const tmpDir = path.join(os.tmpdir(), `skillmcpsync-test-${Date.now()}`);
@@ -215,4 +216,271 @@ test('Adapters - Translation and merging', async (t) => {
 
   // Clean up
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Adapters - malformed configs are never overwritten', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-malformed-'));
+
+  try {
+    const malformed = '{\n  "mcpServers": {\n    "broken": \n';
+    const server: Record<string, CanonicalMcpServer> = {
+      srv: { name: 'srv', command: 'npx', args: ['-y', 'pkg'], enabled: true },
+    };
+
+    const cases: Array<{ name: string; adapter: any; configPath: string }> = [];
+
+    const opencode = new OpenCodeAdapter();
+    const opencodePath = path.join(tmpDir, 'opencode.json');
+    (opencode as any).getConfigPath = () => opencodePath;
+    cases.push({ name: 'opencode', adapter: opencode, configPath: opencodePath });
+
+    const claudeDesktop = new ClaudeDesktopAdapter();
+    const claudeDesktopPath = path.join(tmpDir, 'claude_desktop_config.json');
+    (claudeDesktop as any).getConfigPath = () => claudeDesktopPath;
+    cases.push({ name: 'claude_desktop', adapter: claudeDesktop, configPath: claudeDesktopPath });
+
+    const claudeCode = new ClaudeCodeAdapter();
+    const claudeCodePath = path.join(tmpDir, 'claude_code_mcp.json');
+    (claudeCode as any).getConfigPath = () => claudeCodePath;
+    cases.push({ name: 'claude_code', adapter: claudeCode, configPath: claudeCodePath });
+
+    const cursor = new CursorAdapter();
+    const cursorPath = path.join(tmpDir, 'cursor_mcp.json');
+    (cursor as any).getConfigPath = () => cursorPath;
+    cases.push({ name: 'cursor', adapter: cursor, configPath: cursorPath });
+
+    const windsurf = new WindsurfAdapter();
+    const windsurfPath = path.join(tmpDir, 'windsurf_mcp.json');
+    (windsurf as any).getConfigPath = () => windsurfPath;
+    cases.push({ name: 'windsurf', adapter: windsurf, configPath: windsurfPath });
+
+    const antigravity = new AntigravityAdapter();
+    const antigravityPath = path.join(tmpDir, 'gemini_mcp_config.json');
+    (antigravity as any).getConfigPath = () => antigravityPath;
+    cases.push({ name: 'antigravity', adapter: antigravity, configPath: antigravityPath });
+
+    for (const c of cases) {
+      fs.writeFileSync(c.configPath, malformed, 'utf8');
+      assert.throws(
+        () => c.adapter.writeMcpServers(server, { backup: false, merge: true }),
+        /Refusing to overwrite malformed config/,
+        `${c.name} should refuse to overwrite a malformed config`
+      );
+      assert.equal(
+        fs.readFileSync(c.configPath, 'utf8'),
+        malformed,
+        `${c.name} must leave the malformed config untouched`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Adapters - skill names cannot escape the skills directory', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-traversal-'));
+
+  try {
+    const opencode = new OpenCodeAdapter();
+    const opencodeSkills = path.join(tmpDir, 'opencode-skills');
+    (opencode as any).getSkillsPath = () => opencodeSkills;
+    assert.throws(
+      () => opencode.writeSkills([{ name: '../escape', content: '# evil' }], { backup: false }),
+      /Invalid skill name/
+    );
+    assert.equal(fs.existsSync(path.join(tmpDir, 'escape')), false);
+
+    const claudeCode = new ClaudeCodeAdapter();
+    const claudeSkills = path.join(tmpDir, 'claude-skills');
+    (claudeCode as any).getSkillsPath = () => claudeSkills;
+    assert.throws(
+      () => claudeCode.writeSkills([{ name: '..\\escape', content: '# evil' }], { backup: false }),
+      /Invalid skill name/
+    );
+
+    const antigravity = new AntigravityAdapter();
+    const antigravitySkills = path.join(tmpDir, 'antigravity-skills');
+    const antigravityShared = path.join(tmpDir, 'antigravity-shared');
+    (antigravity as any).getSkillsPath = () => antigravitySkills;
+    (antigravity as any).getSharedSkillsPath = () => antigravityShared;
+    assert.throws(
+      () => antigravity.writeSkills([{ name: '/tmp/absolute-escape', content: '# evil' }], { backup: false }),
+      /Invalid skill name/
+    );
+    assert.equal(fs.existsSync('/tmp/absolute-escape'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('OpenCodeAdapter preserves opencode.jsonc comments by writing to opencode.json', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-jsonc-'));
+
+  try {
+    const configDir = path.join(tmpDir, 'opencode');
+    fs.mkdirSync(configDir, { recursive: true });
+    const jsoncPath = path.join(configDir, 'opencode.jsonc');
+    const jsoncContent = '{\n  // user comment that must survive\n  "model": "test-model"\n}\n';
+    fs.writeFileSync(jsoncPath, jsoncContent, 'utf8');
+
+    const adapter = new OpenCodeAdapter();
+    (adapter as any).getConfigDir = () => configDir;
+
+    adapter.writeMcpServers(
+      {
+        srv: { name: 'srv', command: 'npx', args: ['-y', 'pkg'], enabled: true },
+      },
+      { backup: false, merge: true }
+    );
+
+    // The commented source file is untouched...
+    assert.equal(fs.readFileSync(jsoncPath, 'utf8'), jsoncContent);
+    // ...and the MCP config lands in the sibling plain-JSON file.
+    const jsonPath = path.join(configDir, 'opencode.json');
+    assert.equal(fs.existsSync(jsonPath), true);
+    const written = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    assert.ok(written.mcp.srv);
+    assert.equal(adapter.readMcpServers().srv.command, 'npx');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ClaudeDesktopAdapter round-trips remote MCP servers', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-desktop-remote-'));
+
+  try {
+    const configPath = path.join(tmpDir, 'claude_desktop_config.json');
+    const adapter = new ClaudeDesktopAdapter();
+    (adapter as any).getConfigPath = () => configPath;
+
+    adapter.writeMcpServers(
+      {
+        remoteDocs: {
+          name: 'remoteDocs',
+          type: 'remote',
+          url: 'https://mcp.example.com/sse',
+          headers: { Authorization: 'Bearer tok' },
+          enabled: true,
+        },
+      },
+      { backup: false, merge: false }
+    );
+
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    assert.equal(raw.mcpServers.remoteDocs.url, 'https://mcp.example.com/sse');
+    assert.equal(raw.mcpServers.remoteDocs.command, undefined);
+
+    const read = adapter.readMcpServers();
+    assert.equal(read.remoteDocs.type, 'remote');
+    assert.equal(read.remoteDocs.url, 'https://mcp.example.com/sse');
+    assert.deepEqual(read.remoteDocs.headers, { Authorization: 'Bearer tok' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AntigravityAdapter preserves unknown skills.json entries', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-manifest-'));
+
+  try {
+    const geminiDir = path.join(tmpDir, '.gemini');
+    const manifestPath = path.join(geminiDir, 'config', 'skills.json');
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          entries: [
+            { path: '/opt/other-skills' },
+            { weird: true },
+            'not-an-object',
+            { path: 123 },
+          ],
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const adapter = new AntigravityAdapter();
+    (adapter as any).getGeminiDir = () => geminiDir;
+    (adapter as any).getLegacySkillPaths = () => [];
+
+    const hubDir = path.join(tmpDir, 'hub-skills');
+    adapter.syncSkillHub(hubDir, [], {
+      allPluginSkills: new Set<string>(),
+      antigravityPluginSkills: new Set<string>(),
+    });
+
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.entries[0].path, hubDir);
+    assert.ok(manifest.entries.some((e: any) => e && e.weird === true));
+    assert.ok(manifest.entries.includes('not-an-object'));
+    assert.ok(manifest.entries.some((e: any) => e && e.path === 123));
+    assert.ok(manifest.entries.some((e: any) => e && e.path === '/opt/other-skills'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('WindsurfAdapter strips a lone skill-block start marker', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-windsurf-marker-'));
+
+  try {
+    const rulesFile = path.join(tmpDir, 'global_rules.md');
+    fs.writeFileSync(
+      rulesFile,
+      '# Team Rule\n\n<!-- AGENTHUB_SKILLS_START -->\nstale catalog\n',
+      'utf8'
+    );
+
+    const adapter = new WindsurfAdapter();
+    (adapter as any).getRulesPath = () => rulesFile;
+
+    const rules = adapter.readRules();
+    assert.equal(rules.length, 1);
+    assert.ok(!rules[0].content.includes('AGENTHUB_SKILLS_START'));
+
+    adapter.writeRules(rules, { backup: false });
+    const after = fs.readFileSync(rulesFile, 'utf8');
+    assert.ok(!after.includes('AGENTHUB_SKILLS_START'));
+    assert.ok(!after.includes('stale catalog'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('memory write rejects a non-integer --version', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skillmcpsync-memory-version-'));
+  const previousXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(tmpDir, 'xdg');
+
+  try {
+    const vaultPath = path.join(tmpDir, 'vault');
+    const memoryPath = path.join(vaultPath, 'memory', 'shared-memory.json');
+
+    memoryWriteCommand('shared', 'key', 'value', { vault: vaultPath, version: 'abc' });
+    const afterInvalid = JSON.parse(fs.readFileSync(memoryPath, 'utf8'));
+    assert.deepEqual(
+      afterInvalid.entries,
+      {},
+      'invalid version must not write to shared memory'
+    );
+
+    memoryWriteCommand('shared', 'key', 'value', { vault: vaultPath, version: '1' });
+    const afterValid = JSON.parse(fs.readFileSync(memoryPath, 'utf8'));
+    assert.ok(
+      afterValid.entries['shared/key'],
+      'valid integer version must still write'
+    );
+  } finally {
+    if (previousXdg === undefined) {
+      delete process.env.XDG_CONFIG_HOME;
+    } else {
+      process.env.XDG_CONFIG_HOME = previousXdg;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

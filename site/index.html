@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-Hant" data-theme="dark">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,10 +7,16 @@
   <meta name="description" content="The unified macOS native control center for OpenCode, Antigravity, Claude Desktop, Cursor, and Windsurf. Centralize Skills, MCP Servers, and OpenMemory with 1-click sync.">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/icon.svg">
+  <link rel="canonical" href="https://agentcontroller.pages.dev/">
   <meta property="og:title" content="AgentHub — One Hub. Every AI Agent.">
   <meta property="og:description" content="Unified native control center for OpenCode, Antigravity, Claude, Cursor, and Windsurf. 1-click sync.">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="assets/icon.svg">
+  <meta property="og:url" content="https://agentcontroller.pages.dev/">
+  <meta property="og:image" content="https://agentcontroller.pages.dev/assets/icon.svg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="AgentHub — One Hub. Every AI Agent.">
+  <meta name="twitter:description" content="Unified native control center for OpenCode, Antigravity, Claude, Cursor, and Windsurf. 1-click sync.">
+  <meta name="twitter:image" content="https://agentcontroller.pages.dev/assets/icon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -44,7 +50,9 @@
         </div>
 
         <!-- GitHub Link -->
-        <a href="https://github.com/marco-crypto-debug/skillmcpsync" target="_blank" rel="noopener" class="theme-toggle" style="text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
+        <!-- TODO: The GitHub repository is not published yet (the URL currently 404s).
+             Publish the repo or update this href before the public launch. -->
+        <a href="https://github.com/marco-210/skillmcpsync" target="_blank" rel="noopener" class="theme-toggle" aria-label="View AgentHub on GitHub" title="View AgentHub on GitHub" style="text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
           <svg height="16" width="16" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>
         </a>
 
@@ -80,7 +88,8 @@
           <span data-i18n="btnDownloadDMG">Download AgentHub.dmg</span>
         </a>
 
-        <a href="https://github.com/marco-crypto-debug/skillmcpsync" target="_blank" rel="noopener" class="btn-secondary">
+        <a href="https://github.com/marco-210/skillmcpsync" target="_blank" rel="noopener" class="btn-secondary">
+          <!-- TODO: Publish the GitHub repository before launch; this URL currently 404s. -->
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
           <span data-i18n="btnViewGitHub">View on GitHub</span>
         </a>
@@ -252,7 +261,10 @@
         </p>
 
         <div class="download-btns">
-          <a href="https://github.com/marco-crypto-debug/skillmcpsync/releases" class="btn-primary" style="font-size: 1.15rem; padding: 16px 36px;">
+          <!-- TODO: The GitHub repository/releases are not published yet (the URL currently 404s).
+               Until then, point the CTA at the locally built artifact (copy dist/AgentHub.dmg
+               into site/ when deploying, or replace this href with the published release URL). -->
+          <a href="AgentHub.dmg" download class="btn-primary" style="font-size: 1.15rem; padding: 16px 36px;">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span data-i18n="downloadDMG">Download AgentHub (DMG)</span>
           </a>
@@ -283,7 +295,7 @@
           <a href="#hub" data-i18n="navAgentHub">AgentHub</a>
           <a href="#cli" data-i18n="navCLI">CLI & Sync</a>
           <a href="https://agentcontroller.pages.dev" target="_blank" rel="noopener">Official Web</a>
-          <a href="https://github.com/marco-crypto-debug/skillmcpsync" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/marco-210/skillmcpsync" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
       <div class="footer-bottom">

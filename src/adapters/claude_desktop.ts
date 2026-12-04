@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, WriteOptions } from './base.js';
+import { AgentAdapter, WriteOptions, readExistingJsonConfig } from './base.js';
 import { CanonicalMcpServer, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
@@ -76,14 +76,19 @@ export class ClaudeDesktopAdapter extends AgentAdapter {
     for (const [name, s] of Object.entries(mcpServers)) {
       if (typeof s !== 'object' || s === null) continue;
       const srv = s as Record<string, any>;
+      const url = srv.url || srv.serverUrl;
+      const isRemote =
+        srv.type === 'remote' || srv.type === 'http' || srv.type === 'sse' || Boolean(url);
 
       result[name] = {
         name,
-        type: 'stdio',
+        type: isRemote ? 'remote' : 'stdio',
         command: srv.command,
-        args: Array.isArray(srv.args) ? srv.args : [],
+        args: Array.isArray(srv.args) ? srv.args : isRemote ? undefined : [],
+        url,
         env: srv.env,
-        enabled: true,
+        headers: srv.headers,
+        enabled: srv.enabled !== false,
       };
     }
 
@@ -100,13 +105,15 @@ export class ClaudeDesktopAdapter extends AgentAdapter {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    let existingConfig: Record<string, any> = {};
-    if (fs.existsSync(configPath)) {
+    const existing = readExistingJsonConfig(configPath);
+    let existingConfig: Record<string, any>;
+    if (existing) {
       if (options.backup) {
         createBackup(configPath);
       }
-      const raw = fs.readFileSync(configPath, 'utf8');
-      existingConfig = parseJsonSafe<Record<string, any>>(raw, {});
+      existingConfig = existing;
+    } else {
+      existingConfig = {};
     }
 
     const mcpServers: Record<string, any> = options.merge
@@ -114,18 +121,20 @@ export class ClaudeDesktopAdapter extends AgentAdapter {
       : {};
 
     for (const [name, s] of Object.entries(servers)) {
-      // Claude Desktop primarily supports stdio command + args
       if (s.enabled === false) continue;
-      if (!s.command && s.url) {
-        // skip remote URL if unsupported or store in mcpServers if custom
-        continue;
+      if (s.type === 'remote' || (s.url && !s.command)) {
+        // Current Claude Desktop supports remote MCP servers via url + headers.
+        mcpServers[name] = {
+          url: s.url,
+          ...(s.headers ? { headers: s.headers } : {}),
+        };
+      } else {
+        mcpServers[name] = {
+          command: s.command || 'npx',
+          args: s.args || [],
+          ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
+        };
       }
-
-      mcpServers[name] = {
-        command: s.command || 'npx',
-        args: s.args || [],
-        ...(s.env && Object.keys(s.env).length > 0 ? { env: s.env } : {}),
-      };
     }
 
     existingConfig.mcpServers = mcpServers;

@@ -60,12 +60,16 @@ export class DiscoveryEngine {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 3000);
-        const res = await fetch(server.url, {
-          method: 'GET',
-          signal: controller.signal,
-          headers: { Accept: 'text/event-stream, application/json, text/plain' },
-        }).catch(() => null);
-        clearTimeout(timeoutId);
+        let res: Response | null;
+        try {
+          res = await fetch(server.url, {
+            method: 'GET',
+            signal: controller.signal,
+            headers: { Accept: 'text/event-stream, application/json, text/plain' },
+          }).catch(() => null);
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
         const latency = Date.now() - start;
         const healthy = res !== null && (res.ok || res.status < 500);

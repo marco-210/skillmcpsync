@@ -39,6 +39,34 @@ export class VaultManager {
     return this.vaultPath;
   }
 
+  /**
+   * Writes a file atomically by writing to a sibling temp file and renaming it
+   * into place, so concurrent readers never observe a partially written file.
+   */
+  private writeFileAtomic(filePath: string, content: string): void {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = path.join(
+      dir,
+      `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random()
+        .toString(36)
+        .slice(2)}.tmp`
+    );
+    try {
+      fs.writeFileSync(tmpPath, content, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw err;
+    }
+  }
+
   ensureStructure(): void {
     if (!fs.existsSync(this.vaultPath)) {
       fs.mkdirSync(this.vaultPath, { recursive: true });
@@ -146,7 +174,7 @@ export class VaultManager {
 
   writeManifest(manifest: VaultManifest): void {
     const p = path.join(this.vaultPath, 'manifest.json');
-    fs.writeFileSync(p, stringifyJson(manifest), 'utf8');
+    this.writeFileAtomic(p, stringifyJson(manifest));
   }
 
   readMcpServers(): Record<string, CanonicalMcpServer> {
@@ -158,7 +186,7 @@ export class VaultManager {
 
   writeMcpServers(servers: Record<string, CanonicalMcpServer>): void {
     const p = path.join(this.vaultPath, 'mcp-servers.json');
-    fs.writeFileSync(p, stringifyJson(servers), 'utf8');
+    this.writeFileAtomic(p, stringifyJson(servers));
 
     // Also mirror to mcps/ folder for clean user visibility
     const mcpsDir = path.join(this.vaultPath, 'mcps');
@@ -170,7 +198,7 @@ export class VaultManager {
       }
     }
     try {
-      fs.writeFileSync(path.join(mcpsDir, 'mcp-servers.json'), stringifyJson(servers), 'utf8');
+      this.writeFileAtomic(path.join(mcpsDir, 'mcp-servers.json'), stringifyJson(servers));
     } catch {
       // ignore
     }
@@ -186,9 +214,30 @@ export class VaultManager {
     if (!fs.existsSync(skillsDir)) {
       fs.mkdirSync(skillsDir, { recursive: true });
     }
+    const resolvedSkillsDir = path.resolve(skillsDir) + path.sep;
 
     for (const skill of skills) {
-      const skillFolder = path.join(skillsDir, skill.name);
+      if (!skill || typeof skill.name !== 'string') continue;
+
+      // Reject path traversal / absolute / separator-bearing skill names.
+      const skillName = skill.name;
+      if (
+        !skillName ||
+        skillName === '.' ||
+        skillName === '..' ||
+        skillName.includes('/') ||
+        skillName.includes('\\') ||
+        skillName.includes('\0') ||
+        path.isAbsolute(skillName)
+      ) {
+        continue;
+      }
+
+      const skillFolder = path.resolve(skillsDir, skillName);
+      if (!skillFolder.startsWith(resolvedSkillsDir)) {
+        continue;
+      }
+
       const entryInfo = resolveSkillDirEntry(skillFolder);
 
       // Preserve valid plugin symlinks without mutating the external plugin target
@@ -205,22 +254,21 @@ export class VaultManager {
 
       const skillMd = path.join(skillFolder, 'SKILL.md');
       const normalizedContent = ensureSkillFrontmatter(
-        skill.name,
+        skillName,
         skill.content || '',
         skill.description
       );
-      fs.writeFileSync(skillMd, normalizedContent, 'utf8');
+      this.writeFileAtomic(skillMd, normalizedContent);
 
       if (skill.files) {
         const resolvedBase = path.resolve(skillFolder) + path.sep;
         for (const [relPath, content] of Object.entries(skill.files)) {
+          if (typeof relPath !== 'string' || relPath.includes('\0') || path.isAbsolute(relPath)) {
+            continue;
+          }
           const fullPath = path.resolve(skillFolder, relPath);
           if (!fullPath.startsWith(resolvedBase)) continue;
-          const parent = path.dirname(fullPath);
-          if (!fs.existsSync(parent)) {
-            fs.mkdirSync(parent, { recursive: true });
-          }
-          fs.writeFileSync(fullPath, content, 'utf8');
+          this.writeFileAtomic(fullPath, content);
         }
       }
     }
@@ -255,7 +303,7 @@ export class VaultManager {
 
     for (const rule of rules) {
       const filePath = path.join(rulesDir, `${rule.name}.md`);
-      fs.writeFileSync(filePath, rule.content, 'utf8');
+      this.writeFileAtomic(filePath, rule.content);
     }
   }
 
@@ -274,7 +322,7 @@ export class VaultManager {
       lines.push(`${v}=`);
     }
 
-    fs.writeFileSync(envTemplatePath, lines.join('\n') + '\n', 'utf8');
+    this.writeFileAtomic(envTemplatePath, lines.join('\n') + '\n');
     return placeholders;
   }
 
@@ -305,7 +353,7 @@ export class VaultManager {
       fs.mkdirSync(memDir, { recursive: true });
     }
     const p = path.join(memDir, 'shared-memory.json');
-    fs.writeFileSync(p, stringifyJson(data), 'utf8');
+    this.writeFileAtomic(p, stringifyJson(data));
   }
 
   readAccessControl(): Record<string, Record<string, Permission>> {
@@ -321,7 +369,7 @@ export class VaultManager {
       fs.mkdirSync(memDir, { recursive: true });
     }
     const p = path.join(memDir, 'acl.json');
-    fs.writeFileSync(p, stringifyJson(acl), 'utf8');
+    this.writeFileAtomic(p, stringifyJson(acl));
   }
 
   readBlackboard(): BlackboardState {
@@ -347,12 +395,12 @@ export class VaultManager {
       fs.mkdirSync(memDir, { recursive: true });
     }
     const p = path.join(memDir, 'blackboard.json');
-    fs.writeFileSync(p, stringifyJson(state), 'utf8');
+    this.writeFileAtomic(p, stringifyJson(state));
   }
 
   writeMemoryMarkdown(markdownContent: string, filename = 'MEMORY.md'): string {
     const targetPath = path.join(this.vaultPath, filename);
-    fs.writeFileSync(targetPath, markdownContent, 'utf8');
+    this.writeFileAtomic(targetPath, markdownContent);
     return targetPath;
   }
 

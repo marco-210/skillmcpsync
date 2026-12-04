@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions, readExistingJsonConfig, resolveSkillDirSafe } from './base.js';
 import { CanonicalMcpServer, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
@@ -179,13 +179,15 @@ export class AntigravityAdapter extends AgentAdapter {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    let existingConfig: Record<string, any> = {};
-    if (fs.existsSync(configPath)) {
+    const existing = readExistingJsonConfig(configPath);
+    let existingConfig: Record<string, any>;
+    if (existing) {
       if (options.backup) {
         createBackup(configPath);
       }
-      const raw = fs.readFileSync(configPath, 'utf8');
-      existingConfig = parseJsonSafe<Record<string, any>>(raw, {});
+      existingConfig = existing;
+    } else {
+      existingConfig = {};
     }
 
     const mcpServers: Record<string, any> = options.merge
@@ -293,7 +295,7 @@ export class AntigravityAdapter extends AgentAdapter {
       }
 
       for (const skill of skills) {
-        const skillDir = path.join(targetDir, skill.name);
+        const skillDir = resolveSkillDirSafe(targetDir, skill.name);
         const entryInfo = resolveSkillDirEntry(skillDir);
         if (entryInfo.isDir && entryInfo.isSymlink) {
           continue;
@@ -347,33 +349,43 @@ export class AntigravityAdapter extends AgentAdapter {
 
     let existingRaw = '';
     let manifestObj: Record<string, any> = {};
+    let manifestWritable = true;
     if (fs.existsSync(manifestPath)) {
       existingRaw = fs.readFileSync(manifestPath, 'utf8');
-      manifestObj = parseJsonSafe<Record<string, any>>(existingRaw, {});
+      try {
+        manifestObj = readExistingJsonConfig(manifestPath) ?? {};
+      } catch {
+        // Malformed manifest: abort the write instead of destroying user settings.
+        manifestWritable = false;
+      }
     }
 
-    const excludes = Array.from(context.antigravityPluginSkills).sort();
-    const hubEntry: Record<string, any> = {
-      path: hubSkillsDir,
-      ...(excludes.length > 0 ? { exclude: excludes } : {}),
-    };
+    if (manifestWritable) {
+      const excludes = Array.from(context.antigravityPluginSkills).sort();
+      const hubEntry: Record<string, any> = {
+        path: hubSkillsDir,
+        ...(excludes.length > 0 ? { exclude: excludes } : {}),
+      };
 
-    const existingEntries = Array.isArray(manifestObj.entries) ? manifestObj.entries : [];
-    const filteredEntries = existingEntries.filter((e: any) => {
-      if (!e || typeof e.path !== 'string') return false;
-      const resolved = e.path.startsWith('~/')
-        ? path.join(os.homedir(), e.path.slice(2))
-        : e.path;
-      return path.resolve(resolved) !== path.resolve(hubSkillsDir);
-    });
+      const existingEntries = Array.isArray(manifestObj.entries) ? manifestObj.entries : [];
+      const filteredEntries = existingEntries.filter((e: any) => {
+        // Preserve entries we do not understand (non-objects / non-string paths)
+        // instead of silently dropping them.
+        if (!e || typeof e !== 'object' || typeof e.path !== 'string') return true;
+        const resolved = e.path.startsWith('~/')
+          ? path.join(os.homedir(), e.path.slice(2))
+          : e.path;
+        return path.resolve(resolved) !== path.resolve(hubSkillsDir);
+      });
 
-    manifestObj.entries = [hubEntry, ...filteredEntries];
-    const nextRaw = stringifyJson(manifestObj);
-    if (nextRaw !== existingRaw) {
-      if (context.writeOptions?.backup && fs.existsSync(manifestPath)) {
-        createBackup(manifestPath);
+      manifestObj.entries = [hubEntry, ...filteredEntries];
+      const nextRaw = stringifyJson(manifestObj);
+      if (nextRaw !== existingRaw) {
+        if (context.writeOptions?.backup && fs.existsSync(manifestPath)) {
+          createBackup(manifestPath);
+        }
+        fs.writeFileSync(manifestPath, nextRaw, 'utf8');
       }
-      fs.writeFileSync(manifestPath, nextRaw, 'utf8');
     }
 
     // 2. Redirect legacy/shared skill folders directly to `hubSkillsDir`

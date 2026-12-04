@@ -9,7 +9,7 @@ import {
   AgentMemorySession,
 } from '../core/memory.js';
 import { Permission, ConflictStrategy } from '../core/types.js';
-import { ProjectMemoryManager, FOCUSIN_AGENT_DIRECTIVE, getProjectAgentDirective } from '../core/project_memory.js';
+import { ProjectMemoryManager, getProjectAgentDirective } from '../core/project_memory.js';
 import { logger } from '../utils/logger.js';
 import pc from 'picocolors';
 
@@ -135,7 +135,20 @@ export function memoryWriteCommand(
 ): void {
   const { vault, pool, blackboard } = getMemoryContext(options.vault);
   const agentId = options.agent || 'coder';
-  const expectedVersion = options.version ? parseInt(options.version, 10) : undefined;
+
+  let expectedVersion: number | undefined;
+  if (options.version !== undefined) {
+    const rawVersion = String(options.version).trim();
+    const parsedVersion = Number(rawVersion);
+    if (!/^\d+$/.test(rawVersion) || !Number.isSafeInteger(parsedVersion)) {
+      logger.error(
+        `Invalid --version value '${options.version}': expected a non-negative integer.`
+      );
+      return;
+    }
+    expectedVersion = parsedVersion;
+  }
+
   const strategy = options.strategy || 'last_write_wins';
 
   const conflictsBefore = pool.getConflicts().length;
@@ -330,11 +343,11 @@ export function memoryExportMarkdownCommand(
 
 export function memoryProjectInitCommand(
   targetDir?: string,
-  options: { name?: string; noRules?: boolean } = {}
+  options: { name?: string; rules?: boolean } = {}
 ): void {
   const dir = targetDir || process.cwd();
   const mgr = new ProjectMemoryManager(dir);
-  const filePath = mgr.initProject(options.name, !options.noRules);
+  const filePath = mgr.initProject(options.name, options.rules !== false);
 
   logger.success(`Initialized Project Memory in: ${pc.bold(pc.cyan(filePath))}`);
   console.log(pc.dim('Injected mandatory reading rules into .cursorrules, CLAUDE.md, .windsurfrules, and .opencode/rules/'));

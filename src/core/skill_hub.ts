@@ -287,7 +287,12 @@ export function readSkillDirectory(skillDirPath: string, skillNameOverride?: str
   let primaryMdRel = 'SKILL.md';
 
   if (fs.existsSync(skillMdPath)) {
-    content = fs.readFileSync(skillMdPath, 'utf8');
+    try {
+      content = fs.readFileSync(skillMdPath, 'utf8');
+    } catch {
+      // Unreadable (e.g. EACCES) skill: skip it instead of crashing status/export/apply
+      return null;
+    }
   } else {
     try {
       const sub = fs.readdirSync(info.realPath);
@@ -302,6 +307,8 @@ export function readSkillDirectory(skillDirPath: string, skillNameOverride?: str
   }
 
   const files: Record<string, string> = {};
+  // Track visited realpaths so symlink cycles cannot recurse forever (ELOOP).
+  const visitedDirs = new Set<string>([info.realPath]);
   const collectFiles = (curDir: string, relPrefix = '') => {
     let items: fs.Dirent[];
     try {
@@ -315,6 +322,9 @@ export function readSkillDirectory(skillDirPath: string, skillNameOverride?: str
       const fullPath = path.join(curDir, item.name);
       const childInfo = resolveSkillDirEntry(fullPath);
       if (childInfo.isDir) {
+        const childReal = childInfo.realPath;
+        if (!childReal || visitedDirs.has(childReal)) continue;
+        visitedDirs.add(childReal);
         collectFiles(fullPath, relPath);
       } else if (childInfo.exists && !childInfo.isBrokenSymlink && relPath !== 'SKILL.md' && relPath !== primaryMdRel) {
         const text = readTextFileSafe(fullPath);
@@ -353,17 +363,66 @@ export function readSkillsFromParentDir(skillsParentDir: string): CanonicalSkill
   const skills: CanonicalSkill[] = [];
   for (const name of entries.sort()) {
     if (name.startsWith('.') || IGNORED_NAMES.has(name)) continue;
-    const skill = readSkillDirectory(path.join(skillsParentDir, name), name);
-    if (skill) {
-      skills.push(skill);
+    try {
+      const skill = readSkillDirectory(path.join(skillsParentDir, name), name);
+      if (skill) {
+        skills.push(skill);
+      }
+    } catch {
+      // Skip unreadable skills (EACCES, ELOOP, ...) instead of failing the whole scan
     }
   }
   return skills;
 }
 
 /**
+ * Copies every entry from `sourceDir` into `hubDir` without overwriting existing
+ * hub content. Returns false if any entry could not be harvested.
+ */
+function harvestDirIntoHub(sourceDir: string, hubDir: string): boolean {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(sourceDir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+
+  let ok = true;
+  for (const entry of entries) {
+    if (IGNORED_NAMES.has(entry.name)) continue;
+    const srcPath = path.join(sourceDir, entry.name);
+    const destPath = path.join(hubDir, entry.name);
+    try {
+      const info = resolveSkillDirEntry(srcPath);
+      if (info.isDir) {
+        if (!fs.existsSync(destPath)) {
+          fs.cpSync(srcPath, destPath, { recursive: true, dereference: true });
+        } else {
+          // Merge missing files into the existing hub skill without overwriting it
+          fs.cpSync(srcPath, destPath, {
+            recursive: true,
+            dereference: true,
+            force: false,
+            errorOnExist: false,
+          });
+        }
+      } else if (info.exists && !info.isBrokenSymlink) {
+        if (!fs.existsSync(destPath)) {
+          fs.copyFileSync(srcPath, destPath);
+        }
+      }
+    } catch {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/**
  * Redirects `targetSkillsDir` to `hubSkillsDir` using an OS directory symlink.
  * Idempotent: no-ops if `targetSkillsDir` already resolves to `hubSkillsDir`.
+ * Any real directory is harvested into the hub first; deletion is refused when
+ * harvesting fails so empty/script-only skills can never be lost.
  */
 export function redirectSkillsDirToHub(targetSkillsDir: string, hubSkillsDir: string): boolean {
   if (!fs.existsSync(hubSkillsDir)) {
@@ -384,6 +443,11 @@ export function redirectSkillsDirToHub(targetSkillsDir: string, hubSkillsDir: st
   if (targetInfo.isSymlink || targetInfo.isBrokenSymlink) {
     fs.unlinkSync(targetSkillsDir);
   } else if (targetInfo.exists) {
+    // Harvest all directories (including empty/script-only skills) before deleting.
+    if (!harvestDirIntoHub(targetSkillsDir, hubReal)) {
+      // Refuse to delete a non-empty directory that was not fully harvested.
+      return false;
+    }
     fs.rmSync(targetSkillsDir, { recursive: true, force: true });
   }
 

@@ -65,5 +65,16 @@ export function loadConfig(): ToolConfig {
 export function saveConfig(config: ToolConfig): void {
   ensureConfigDirs();
   const configPath = getConfigPath();
-  fs.writeFileSync(configPath, stringifyJson(config), 'utf8');
+  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, stringifyJson(config), 'utf8');
+    fs.renameSync(tmpPath, configPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
 }

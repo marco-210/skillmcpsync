@@ -77,11 +77,15 @@ export class SyncManager {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
-        const res = await fetch(`${node.endpointUrl}/api/introspect`, {
-          headers: node.apiKey ? { Authorization: `Bearer ${node.apiKey}` } : {},
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+        let res: Response;
+        try {
+          res = await fetch(`${node.endpointUrl}/api/introspect`, {
+            headers: node.apiKey ? { Authorization: `Bearer ${node.apiKey}` } : {},
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
         if (res.ok) {
           remoteHealth[node.id] = true;
@@ -237,16 +241,20 @@ export class SyncManager {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 5000);
-        const res = await fetch(`${node.endpointUrl}/api/sync`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(node.apiKey ? { Authorization: `Bearer ${node.apiKey}` } : {}),
-          },
-          body: JSON.stringify({ skills, servers }),
-          signal: controller.signal,
-        });
-        clearTimeout(timeoutId);
+        let res: Response;
+        try {
+          res = await fetch(`${node.endpointUrl}/api/sync`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(node.apiKey ? { Authorization: `Bearer ${node.apiKey}` } : {}),
+            },
+            body: JSON.stringify({ skills, servers }),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeoutId);
+        }
 
         if (res.ok) {
           updatedNodes.push(node.id);
@@ -285,11 +293,12 @@ export class SyncManager {
           this.reconcileAndDedup(tools, skills, effectiveNamespaceDuplicates);
 
         let finalSkills: CanonicalSkill[] = reconciledSkills;
+        // Tokenized (secret-free) servers are what may leave this machine.
+        let tokenizedServers: Record<string, CanonicalMcpServer> = {};
 
         if (!options.dryRun) {
           const config = loadConfig();
           const secretManager = new SecretManager(config.envFile);
-          const tokenizedServers: Record<string, CanonicalMcpServer> = {};
           const extractedSecrets: Record<string, string> = {};
 
           for (const [name, srv] of Object.entries(servers)) {
@@ -336,7 +345,7 @@ export class SyncManager {
         // 5. Broadcast to Remote Nodes if configured
         let nodesUpdated: string[] = [];
         if (options.broadcastToRemote && remoteNodes.length > 0 && !options.dryRun) {
-          nodesUpdated = await this.broadcastToNodes(remoteNodes, finalSkills, servers);
+          nodesUpdated = await this.broadcastToNodes(remoteNodes, finalSkills, tokenizedServers);
         }
 
         // 6. Synchronize Shared Memory Pool & Save MEMORY.md Report
@@ -395,7 +404,7 @@ export class SyncManager {
           },
         };
       },
-      { owner: 'sync_all_resources', timeoutMs: 6000 }
+      { owner: 'sync_all_resources', timeoutMs: 60000, staleAfterMs: 120000 }
     );
   }
 }

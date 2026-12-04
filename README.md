@@ -7,8 +7,10 @@
 <p align="center">
   <a href="https://agentcontroller.pages.dev">🌐 <strong>Official Website: AgentHub</strong></a> • 
   <a href="https://agenthub-8ym.pages.dev">Mirror Link</a> • 
-  <a href="https://github.com/marco-crypto-debug/skillmcpsync">GitHub Repository</a>
+  <a href="https://github.com/marco-210/skillmcpsync">GitHub Repository</a>
 </p>
+
+> **Note:** The GitHub repository is not published yet — the GitHub links above will return 404 until the repository is made public. The website download CTA points at the locally built `AgentHub.dmg` artifact in the meantime.
 
 ---
 
@@ -26,12 +28,16 @@ Visit the official product page for live documentation, feature highlights, and 
 - **AgentHub Pages**: [https://agenthub-8ym.pages.dev](https://agenthub-8ym.pages.dev)
 
 ### 🍎 Native macOS App (`AgentHub.app`)
+**Requires macOS 13.0 Ventura or later** (Universal binary: Apple Silicon & Intel).
+
 AgentHub includes a zero-dependency, native SwiftUI desktop client featuring:
 - **Central Storage Hub**: Managed directory at `~/AgentHub/skills` and `~/AgentHub/mcps`.
 - **One-Click Bi-Directional Sync**: Synchronize newly installed tools across all detected agents with a single click.
 - **Project Memory Inspector**: View and switch recent project `.md` and `.cursorrules` instructions with pin/unpin support.
 - **Multi-Language Support**: Seamless toggling between Traditional Chinese (繁體中文), Simplified Chinese (简体中文), and English.
 - Prebuilt packaged installer: `dist/AgentHub.dmg`.
+
+Build the DMG locally with `./build_dmg.sh` (outputs `dist/AgentHub.dmg`). The script compiles a Universal binary, embeds the CLI, generates the app icon, ad-hoc signs the bundle, and verifies the resulting disk image.
 
 ---
 

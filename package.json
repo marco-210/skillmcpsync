@@ -3,6 +3,13 @@
   "version": "1.0.0",
   "description": "AgentHub: Multi-machine, multi-agent synchronization tool and native macOS app for MCP servers, skills, and tools via Git",
   "homepage": "https://agentcontroller.pages.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marco-crypto-debug/skillmcpsync.git"
+  },
+  "bugs": {
+    "url": "https://github.com/marco-crypto-debug/skillmcpsync/issues"
+  },
   "type": "module",
   "bin": {
     "skillmcpsync": "./dist/bin.js"
@@ -15,7 +22,7 @@
   "scripts": {
     "build": "tsup && tsc --declaration --emitDeclarationOnly --outDir dist && chmod +x dist/bin.js",
     "watch": "tsup --watch",
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test \"test/**/*.test.ts\"",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -31,6 +38,9 @@
   ],
   "author": "",
   "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "commander": "^13.1.0",
     "picocolors": "^1.1.1"

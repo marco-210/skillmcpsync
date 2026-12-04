@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, SkillHubSyncContext, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncContext, WriteOptions, readExistingJsonConfig } from './base.js';
 import { CanonicalMcpServer, CanonicalRule, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
@@ -29,8 +29,14 @@ export class WindsurfAdapter extends AgentAdapter {
   private extractSkillBlock(raw: string): { rulesOnly: string; skillBlock: string } {
     const startIdx = raw.indexOf(WINDSURF_SKILLS_START);
     const endIdx = raw.indexOf(WINDSURF_SKILLS_END);
-    if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+    if (startIdx === -1) {
       return { rulesOnly: raw, skillBlock: '' };
+    }
+    if (endIdx === -1 || endIdx < startIdx) {
+      // Malformed block: a lone start marker (or an end marker before the
+      // start) must not be preserved, otherwise it leaks into user rules.
+      const before = raw.slice(0, startIdx).replace(/(?:\r?\n)*$/, '');
+      return { rulesOnly: before, skillBlock: '' };
     }
     const afterEnd = endIdx + WINDSURF_SKILLS_END.length;
     const skillBlock = raw.slice(startIdx, afterEnd);
@@ -143,13 +149,15 @@ export class WindsurfAdapter extends AgentAdapter {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    let existingConfig: Record<string, any> = {};
-    if (fs.existsSync(configPath)) {
+    const existing = readExistingJsonConfig(configPath);
+    let existingConfig: Record<string, any>;
+    if (existing) {
       if (options.backup) {
         createBackup(configPath);
       }
-      const raw = fs.readFileSync(configPath, 'utf8');
-      existingConfig = parseJsonSafe<Record<string, any>>(raw, {});
+      existingConfig = existing;
+    } else {
+      existingConfig = {};
     }
 
     const mcpServers: Record<string, any> = options.merge

@@ -10,7 +10,8 @@ import pc from 'picocolors';
 export interface ApplyOptions {
   agents?: string[];
   vault?: string;
-  noBackup?: boolean;
+  /** Commander sets this to `false` when `--no-backup` is passed. */
+  backup?: boolean;
   dryRun?: boolean;
 }
 
@@ -27,7 +28,7 @@ export async function applyCommand(options: ApplyOptions): Promise<void> {
 
   const targetAdapters = AdapterRegistry.resolve(options.agents);
   const writeOpts = {
-    backup: options.noBackup ? false : config.autoBackup,
+    backup: options.backup === false ? false : config.autoBackup,
     merge: true,
   };
 

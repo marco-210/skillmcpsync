@@ -3,6 +3,26 @@
  * Handles i18n, Theme Toggling, Interactive Window Tabs, and Copy-to-Clipboard.
  */
 
+// --- Safe storage helper ---
+// localStorage can throw (Safari private mode, disabled storage, quota errors).
+// Never let that abort page initialization.
+const safeStorage = {
+  get(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch (err) {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (err) {
+      // Storage unavailable — preferences simply won't persist.
+    }
+  }
+};
+
 // --- Translations Dictionary ---
 const translations = {
   en: {
@@ -59,7 +79,6 @@ const translations = {
     downloadTitle: "Supercharge your AI Agents today.",
     downloadDesc: "Experience the fastest, most reliable multi-agent synchronizer and hub on macOS. Free and open source.",
     downloadDMG: "Download AgentHub (DMG)",
-    downloadCLI: "Install CLI: npx skillmcpsync sync",
     versionMeta: "v1.0.0 • macOS 13.0+ • Universal Binary (1.6 MB)"
   },
 
@@ -113,7 +132,6 @@ const translations = {
     downloadTitle: "立即讓你的所有 AI Agent 連成一體。",
     downloadDesc: "體驗 macOS 上最優雅、最直覺的多 Agent 技能與 MCP 同步中樞。開源且完全免費。",
     downloadDMG: "下載 AgentHub (DMG)",
-    downloadCLI: "終端機快速指令：npx skillmcpsync sync",
     versionMeta: "v1.0.0 • macOS 13.0+ • 通用二進制映像檔 (1.6 MB)"
   },
 
@@ -167,7 +185,6 @@ const translations = {
     downloadTitle: "立即让你的所有 AI Agent 连成一体。",
     downloadDesc: "体验 macOS 上最优雅、最直观的多 Agent 技能与 MCP 同步中枢。开源且完全免费。",
     downloadDMG: "下载 AgentHub (DMG)",
-    downloadCLI: "终端快速指令：npx skillmcpsync sync",
     versionMeta: "v1.0.0 • macOS 13.0+ • 通用二进制安装包 (1.6 MB)"
   }
 };
@@ -326,7 +343,7 @@ document.addEventListener("DOMContentLoaded", () => {
 // --- Theme Management ---
 function initTheme() {
   const toggleBtn = document.getElementById("themeToggle");
-  const savedTheme = localStorage.getItem("agentcontroller_theme") || 
+  const savedTheme = safeStorage.get("agentcontroller_theme") || 
     (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 
   setTheme(savedTheme);
@@ -342,7 +359,7 @@ function initTheme() {
 
 function setTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme);
-  localStorage.setItem("agentcontroller_theme", theme);
+  safeStorage.set("agentcontroller_theme", theme);
   const toggleBtn = document.getElementById("themeToggle");
   if (toggleBtn) {
     toggleBtn.textContent = theme === "dark" ? "☀️ Light" : "🌙 Dark";
@@ -353,7 +370,7 @@ function setTheme(theme) {
 function initI18n() {
   const browserLang = navigator.language.startsWith("zh") ? 
     (navigator.language.includes("Hant") || navigator.language.includes("TW") || navigator.language.includes("HK") ? "zh-Hant" : "zh-Hans") : "en";
-  const savedLang = localStorage.getItem("agentcontroller_lang") || browserLang;
+  const savedLang = safeStorage.get("agentcontroller_lang") || browserLang;
 
   // Setup buttons
   document.querySelectorAll(".lang-btn").forEach((btn) => {
@@ -377,7 +394,7 @@ function initI18n() {
 function setLanguage(lang) {
   currentLang = translations[lang] ? lang : 'en';
   const dict = translations[currentLang];
-  localStorage.setItem("agentcontroller_lang", currentLang);
+  safeStorage.set("agentcontroller_lang", currentLang);
 
   // Update text
   document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -459,6 +476,29 @@ function triggerMockSync() {
 }
 
 // --- Copy helper ---
+// Legacy fallback for browsers/contexts where the async Clipboard API is
+// unavailable (e.g. non-HTTPS origins or older Safari).
+function fallbackCopyText(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  textarea.setSelectionRange(0, textarea.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (err) {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
 function copyCommand(cmd, btnId) {
   const showFeedback = (label) => {
     const btn = document.getElementById(btnId);
@@ -476,13 +516,21 @@ function copyCommand(cmd, btnId) {
     }, 1500));
   };
 
+  const copyWithFallback = () => {
+    if (fallbackCopyText(cmd)) {
+      showFeedback("✔ Copied!");
+    } else {
+      showFeedback("⚠ Copy failed");
+    }
+  };
+
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(cmd).then(() => {
       showFeedback("✔ Copied!");
     }).catch(() => {
-      showFeedback("⚠ Copy failed");
+      copyWithFallback();
     });
   } else {
-    showFeedback("⚠ Copy unavailable");
+    copyWithFallback();
   }
 }

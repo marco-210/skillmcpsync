@@ -8,8 +8,22 @@ import {
   resolveSkillDirEntry,
 } from '../core/skill_hub.js';
 import { AdapterRegistry } from '../adapters/registry.js';
+import { assertSafeSkillName } from '../adapters/base.js';
 import { logger } from '../utils/logger.js';
 import pc from 'picocolors';
+
+/**
+ * Rejects skill names that could escape the vault skills directory
+ * (path separators, `..`, absolute paths, NUL bytes).
+ */
+function assertValidSkillNameOrExit(skillName: string): void {
+  try {
+    assertSafeSkillName(skillName);
+  } catch (err: any) {
+    logger.error(err.message);
+    process.exit(1);
+  }
+}
 
 export function skillListCommand(options: { vault?: string }): void {
   const config = loadConfig();
@@ -54,6 +68,7 @@ export function skillAddCommand(skillSourcePath: string, options: { vault?: stri
 
   if (stat.isDirectory()) {
     const finalName = options.name || path.basename(resolved);
+    assertValidSkillNameOrExit(finalName);
     const destSkillDir = path.join(hubSkillsDir, finalName);
     const destInfo = resolveSkillDirEntry(destSkillDir);
     if (destInfo.isSymlink || destInfo.isBrokenSymlink) {
@@ -81,6 +96,7 @@ export function skillAddCommand(skillSourcePath: string, options: { vault?: stri
   } else {
     // Single markdown file
     const finalName = options.name || path.basename(resolved, path.extname(resolved));
+    assertValidSkillNameOrExit(finalName);
     const content = fs.readFileSync(resolved, 'utf8');
     const destSkillDir = path.join(hubSkillsDir, finalName);
     const destInfo = resolveSkillDirEntry(destSkillDir);
@@ -101,6 +117,7 @@ export function skillAddCommand(skillSourcePath: string, options: { vault?: stri
 }
 
 export function skillRemoveCommand(skillName: string, options: { vault?: string }): void {
+  assertValidSkillNameOrExit(skillName);
   const config = loadConfig();
   const vaultPath = options.vault || config.vaultPath;
   const vaultDir = path.join(vaultPath, 'skills', skillName);

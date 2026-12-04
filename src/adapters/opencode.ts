@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions } from './base.js';
+import { AgentAdapter, SkillHubSyncAdapterResult, SkillHubSyncContext, WriteOptions, readExistingJsonConfig, resolveSkillDirSafe } from './base.js';
 import { CanonicalMcpServer, CanonicalSkill, AgentStatus } from '../core/types.js';
 import { parseJsonSafe, stringifyJson } from '../utils/json.js';
 import { createBackup } from '../utils/backup.js';
@@ -29,6 +29,28 @@ export class OpenCodeAdapter extends AgentAdapter {
     const jsonc = path.join(dir, 'opencode.jsonc');
     if (fs.existsSync(jsonc)) return jsonc;
     return path.join(dir, 'opencode.json');
+  }
+
+  /**
+   * OpenCode's `opencode.jsonc` may contain comments, which a plain JSON
+   * round-trip would destroy. When the active config is `.jsonc`, write to the
+   * sibling `opencode.json` instead and leave the commented file untouched.
+   */
+  private getWritableConfigPath(): string {
+    const configPath = this.getConfigPath();
+    if (configPath.endsWith('.jsonc')) {
+      return path.join(path.dirname(configPath), 'opencode.json');
+    }
+    return configPath;
+  }
+
+  /** Prefer the file we write to, falling back to the detected config file. */
+  private getReadConfigPath(): string {
+    const writable = this.getWritableConfigPath();
+    if (writable !== this.getConfigPath() && fs.existsSync(writable)) {
+      return writable;
+    }
+    return this.getConfigPath();
   }
 
   getSkillsPath(): string {
@@ -79,7 +101,7 @@ export class OpenCodeAdapter extends AgentAdapter {
   }
 
   readMcpServers(): Record<string, CanonicalMcpServer> {
-    const configPath = this.getConfigPath();
+    const configPath = this.getReadConfigPath();
     if (!fs.existsSync(configPath)) return {};
 
     const raw = fs.readFileSync(configPath, 'utf8');
@@ -125,19 +147,19 @@ export class OpenCodeAdapter extends AgentAdapter {
     servers: Record<string, CanonicalMcpServer>,
     options: WriteOptions = { backup: true, merge: true }
   ): void {
-    const configPath = this.getConfigPath();
+    const configPath = this.getWritableConfigPath();
     const parentDir = path.dirname(configPath);
     if (!fs.existsSync(parentDir)) {
       fs.mkdirSync(parentDir, { recursive: true });
     }
 
-    let existingConfig: Record<string, any> = {};
-    if (fs.existsSync(configPath)) {
+    const existing = readExistingJsonConfig(configPath);
+    let existingConfig: Record<string, any>;
+    if (existing) {
       if (options.backup) {
         createBackup(configPath);
       }
-      const raw = fs.readFileSync(configPath, 'utf8');
-      existingConfig = parseJsonSafe<Record<string, any>>(raw, {});
+      existingConfig = existing;
     } else {
       existingConfig = {
         $schema: 'https://opencode.ai/config.json',
@@ -189,7 +211,7 @@ export class OpenCodeAdapter extends AgentAdapter {
     }
 
     for (const skill of skills) {
-      const skillDir = path.join(skillsPath, skill.name);
+      const skillDir = resolveSkillDirSafe(skillsPath, skill.name);
       const entryInfo = resolveSkillDirEntry(skillDir);
       if (entryInfo.isDir && entryInfo.isSymlink) {
         continue;
@@ -234,8 +256,10 @@ export class OpenCodeAdapter extends AgentAdapter {
     const skillsDir = this.getSkillsPath();
     const redirected = redirectSkillsDirToHub(skillsDir, hubSkillsDir);
 
-    // Register `skills.paths` in opencode.json / opencode.jsonc idempotently
-    const configPath = this.getConfigPath();
+    // Register `skills.paths` in opencode.json / opencode.jsonc idempotently.
+    // When the active config is `.jsonc`, write to the sibling `.json` file so
+    // user comments are never stripped.
+    const configPath = this.getWritableConfigPath();
     const parentDir = path.dirname(configPath);
     if (!fs.existsSync(parentDir)) {
       fs.mkdirSync(parentDir, { recursive: true });
@@ -247,7 +271,12 @@ export class OpenCodeAdapter extends AgentAdapter {
     };
     if (fs.existsSync(configPath)) {
       existingRaw = fs.readFileSync(configPath, 'utf8');
-      existingConfig = parseJsonSafe<Record<string, any>>(existingRaw, existingConfig);
+      try {
+        existingConfig = readExistingJsonConfig(configPath) ?? existingConfig;
+      } catch {
+        // Malformed config: abort the write instead of destroying user settings.
+        return { redirectedPaths: redirected ? [skillsDir] : [] };
+      }
     }
 
     const currentSkillsBlock = existingConfig.skills;

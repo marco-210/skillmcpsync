@@ -20,10 +20,13 @@ export class GitManager {
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
       });
+      const spawnError = res.error ? res.error.message : '';
       return {
         stdout: res.stdout || '',
-        stderr: res.stderr || '',
-        status: res.status ?? 0,
+        stderr: res.stderr || spawnError,
+        // spawnSync sets status to null when the process could not be spawned
+        // or was killed by a signal; never report that as success.
+        status: res.status ?? 1,
       };
     } catch (err: any) {
       return {
@@ -60,7 +63,9 @@ export class GitManager {
     if (branch) {
       args.push('-b', branch);
     }
-    args.push(repoUrl, targetDir);
+    // '--' terminates option parsing so a repo URL / target starting with '-'
+    // can never be interpreted as a git flag (argument injection).
+    args.push('--', repoUrl, targetDir);
 
     const res = this.runGit(args);
     if (res.status !== 0) {
@@ -166,13 +171,28 @@ export class GitManager {
     let behind = 0;
 
     if (remote) {
-      const countRes = this.runGit(['rev-list', '--left-right', '--count', `${branch}...origin/${branch}`], dir);
-      if (countRes.status === 0) {
-        const parts = countRes.stdout.trim().split(/\s+/);
-        if (parts.length === 2) {
-          ahead = parseInt(parts[0], 10) || 0;
-          behind = parseInt(parts[1], 10) || 0;
+      const remoteRef = `origin/${branch}`;
+      const remoteRefRes = this.runGit(['rev-parse', '--verify', '--quiet', remoteRef], dir);
+      if (remoteRefRes.status === 0) {
+        const countRes = this.runGit(
+          ['rev-list', '--left-right', '--count', `${branch}...${remoteRef}`],
+          dir
+        );
+        if (countRes.status === 0) {
+          const parts = countRes.stdout.trim().split(/\s+/);
+          if (parts.length === 2) {
+            ahead = parseInt(parts[0], 10) || 0;
+            behind = parseInt(parts[1], 10) || 0;
+          }
         }
+      } else {
+        // Remote branch does not exist yet (e.g. first push): every local commit
+        // is ahead of the remote, so the caller knows a push is needed.
+        const aheadRes = this.runGit(['rev-list', '--count', branch], dir);
+        if (aheadRes.status === 0) {
+          ahead = parseInt(aheadRes.stdout.trim(), 10) || 0;
+        }
+        behind = 0;
       }
     }
 

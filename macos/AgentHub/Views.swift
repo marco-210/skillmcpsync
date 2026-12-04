@@ -11,6 +11,7 @@ public enum NavigationItem: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
+    @MainActor
     public var localizedTitle: String {
         switch self {
         case .overview: return L10n.tr(.navOverview)
@@ -237,7 +238,7 @@ public struct OverviewView: View {
                     Spacer()
 
                     Button(action: {
-                        client.refreshRealSystemState()
+                        Task { await client.refreshAll() }
                     }) {
                         Label(L10n.tr(.btnRefreshState), systemImage: "arrow.clockwise")
                     }
@@ -591,7 +592,7 @@ public struct ServersView: View {
                 .buttonStyle(.bordered)
 
                 Button(L10n.tr(.btnRefresh)) {
-                    client.refreshRealSystemState()
+                    Task { await client.refreshAll() }
                 }
             }
             .padding([.top, .horizontal])
@@ -703,12 +704,24 @@ public struct SkillsToolsView: View {
     @ObservedObject var client = DaemonClient.shared
     @ObservedObject var langManager = LanguageManager.shared
     @State private var selectedTab: Int = 0
-    @State private var selectedSkill: SkillItem?
-    @State private var showingNewSkillSheet: Bool = false
+    @State private var activeSheet: SkillsSheet?
     @State private var newSkillName: String = ""
     @State private var newSkillDesc: String = ""
     @State private var searchSkillText: String = ""
     @State private var selectedOriginFilter: String = "ALL"
+
+    /// Single sheet route so only one `.sheet` modifier is attached to the view.
+    private enum SkillsSheet: Identifiable {
+        case skillDetail(SkillItem)
+        case newSkill
+
+        var id: String {
+            switch self {
+            case .skillDetail(let skill): return "skill-\(skill.name)"
+            case .newSkill: return "new-skill"
+            }
+        }
+    }
 
     var filteredSkills: [SkillItem] {
         client.skills.filter { sk in
@@ -748,7 +761,7 @@ public struct SkillsToolsView: View {
                 Button(action: {
                     newSkillName = ""
                     newSkillDesc = ""
-                    showingNewSkillSheet = true
+                    activeSheet = .newSkill
                 }) {
                     Label(L10n.tr(.btnCreateNewSkill), systemImage: "plus")
                 }
@@ -845,7 +858,7 @@ public struct SkillsToolsView: View {
 
                             if !skill.content.isEmpty {
                                 Button(L10n.tr(.btnViewSkillMd)) {
-                                    selectedSkill = skill
+                                    activeSheet = .skillDetail(skill)
                                 }
                                 .buttonStyle(.bordered)
                                 .font(.caption)
@@ -877,70 +890,73 @@ public struct SkillsToolsView: View {
                 .listStyle(.inset)
             }
         }
-        .sheet(item: $selectedSkill) { skill in
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("SKILL.md: \(skill.name)")
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .skillDetail(let skill):
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("SKILL.md: \(skill.name)")
+                            .font(.headline)
+                        Spacer()
+                        Button(L10n.tr(.btnClose)) { activeSheet = nil }
+                    }
+                    ScrollView {
+                        Text(skill.content)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                            .background(Color(NSColor.textBackgroundColor))
+                            .cornerRadius(8)
+                    }
+                }
+                .padding()
+                .frame(minWidth: 550, minHeight: 400)
+
+            case .newSkill:
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(L10n.tr(.newSkillModalTitle))
                         .font(.headline)
-                    Spacer()
-                    Button(L10n.tr(.btnClose)) { selectedSkill = nil }
-                }
-                ScrollView {
-                    Text(skill.content)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .background(Color(NSColor.textBackgroundColor))
-                        .cornerRadius(8)
-                }
-            }
-            .padding()
-            .frame(minWidth: 550, minHeight: 400)
-        }
-        .sheet(isPresented: $showingNewSkillSheet) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(L10n.tr(.newSkillModalTitle))
-                    .font(.headline)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.tr(.skillNamePlaceholder))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextField("my-custom-skill", text: $newSkillName)
-                        .textFieldStyle(.roundedBorder)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(L10n.tr(.skillDescPlaceholder))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    TextEditor(text: $newSkillDesc)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(height: 120)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                        )
-                }
-
-                HStack {
-                    Spacer()
-                    Button(L10n.tr(.btnCancel)) {
-                        showingNewSkillSheet = false
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.tr(.skillNamePlaceholder))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        TextField("my-custom-skill", text: $newSkillName)
+                            .textFieldStyle(.roundedBorder)
                     }
-                    .buttonStyle(.bordered)
 
-                    Button(L10n.tr(.btnCreate)) {
-                        if client.createNewSkill(name: newSkillName, description: newSkillDesc) {
-                            showingNewSkillSheet = false
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.tr(.skillDescPlaceholder))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        TextEditor(text: $newSkillDesc)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(height: 120)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                            )
+                    }
+
+                    HStack {
+                        Spacer()
+                        Button(L10n.tr(.btnCancel)) {
+                            activeSheet = nil
                         }
+                        .buttonStyle(.bordered)
+
+                        Button(L10n.tr(.btnCreate)) {
+                            if client.createNewSkill(name: newSkillName, description: newSkillDesc) {
+                                activeSheet = nil
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(newSkillName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(newSkillName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                .padding(20)
+                .frame(width: 480)
             }
-            .padding(20)
-            .frame(width: 480)
         }
     }
 }
@@ -1328,6 +1344,15 @@ public struct NewProjectPromptTemplateSheet: View {
     @State private var targetProjectName: String = ""
     @State private var statusToast: String? = nil
 
+    /// Shows a transient status toast that auto-clears after a few seconds.
+    private func showStatusToast(_ message: String) {
+        statusToast = message
+        let current = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if statusToast == current { statusToast = nil }
+        }
+    }
+
     private var currentTemplate: String {
         let name = targetProjectName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? client.currentProjectName : targetProjectName.trimmingCharacters(in: .whitespacesAndNewlines)
         return client.generateMasterPromptTemplate(projectName: name)
@@ -1455,7 +1480,7 @@ public struct NewProjectPromptTemplateSheet: View {
             HStack(spacing: 12) {
                 Button(action: {
                     if let _ = client.exportMasterPromptTemplate(toPath: client.currentProjectPath) {
-                        statusToast = L10n.tr(.toastPromptExported)
+                        showStatusToast(L10n.tr(.toastPromptExported))
                     }
                 }) {
                     Label(L10n.tr(.btnExportMasterPrompt), systemImage: "arrow.down.doc.fill")
@@ -1466,7 +1491,7 @@ public struct NewProjectPromptTemplateSheet: View {
 
                 Button(action: {
                     client.copyToClipboard(currentTemplate, toast: L10n.tr(.toastPromptCopied))
-                    statusToast = L10n.tr(.toastPromptCopied)
+                    showStatusToast(L10n.tr(.toastPromptCopied))
                 }) {
                     Label(L10n.tr(.btnCopyMasterPrompt), systemImage: "doc.on.doc.fill")
                 }
@@ -1502,6 +1527,23 @@ public struct ProjectMemoryView: View {
     @State private var isLoggerExpanded: Bool = false
     @State private var statusToast: String?
     @State private var showingTemplateSheet: Bool = false
+    // Local buffer for the raw markdown editor so typing does not re-render the whole app per keystroke.
+    @State private var rawEditorText: String = ""
+    @State private var rawEditorLoadedFor: String = ""
+
+    /// Shows a transient status toast that auto-clears after a few seconds.
+    private func showStatusToast(_ message: String) {
+        statusToast = message
+        let current = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if statusToast == current { statusToast = nil }
+        }
+    }
+
+    private func loadRawEditorBuffer() {
+        rawEditorText = client.projectMemoryRawText
+        rawEditorLoadedFor = client.currentProjectPath
+    }
 
     var filteredActions: [ProjectActionItem] {
         client.projectActions.filter { act in
@@ -1586,8 +1628,11 @@ public struct ProjectMemoryView: View {
                         .buttonStyle(.bordered)
 
                         Button(L10n.tr(.btnInjectDirectiveToProject)) {
-                            client.injectProjectDirective()
-                            statusToast = "✔ " + L10n.tr(.btnInjectDirectiveToProject)
+                            if client.injectProjectDirective() {
+                                showStatusToast("✔ " + L10n.tr(.btnInjectDirectiveToProject))
+                            } else {
+                                showStatusToast("❌ 注入失敗，請檢查檔案權限")
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.blue)
@@ -1723,7 +1768,7 @@ public struct ProjectMemoryView: View {
                             Spacer()
                             Button(action: {
                                 client.copyPromptContextToClipboard()
-                                statusToast = "✔ " + L10n.tr(.btnCopyContext)
+                                showStatusToast("✔ " + L10n.tr(.btnCopyContext))
                             }) {
                                 Label(L10n.tr(.btnCopyContext), systemImage: "doc.on.doc.fill")
                             }
@@ -1745,7 +1790,7 @@ public struct ProjectMemoryView: View {
                     .cornerRadius(12)
 
                 case 5:
-                    // Raw Markdown Editor
+                    // Raw Markdown Editor (local @State buffer, committed on save)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text(L10n.tr(.rawEditorTitle))
@@ -1753,19 +1798,38 @@ public struct ProjectMemoryView: View {
                             Spacer()
                             Button(L10n.tr(.btnSaveChanges)) {
                                 let path = "\(client.currentProjectPath)/AGENT_MEMORY.md"
-                                try? client.projectMemoryRawText.write(toFile: path, atomically: true, encoding: .utf8)
-                                client.refreshProjectMemory()
-                                statusToast = "✔ " + L10n.tr(.btnSaveChanges)
+                                do {
+                                    try rawEditorText.write(toFile: path, atomically: true, encoding: .utf8)
+                                    client.refreshProjectMemory()
+                                    loadRawEditorBuffer()
+                                    showStatusToast("✔ " + L10n.tr(.btnSaveChanges))
+                                } catch {
+                                    showStatusToast("❌ 儲存失敗: \(error.localizedDescription)")
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                         }
 
-                        TextEditor(text: $client.projectMemoryRawText)
+                        TextEditor(text: $rawEditorText)
                             .font(.system(.caption, design: .monospaced))
                             .frame(minHeight: 320)
                             .padding(8)
                             .background(Color(NSColor.textBackgroundColor))
                             .cornerRadius(8)
+                            .onAppear { loadRawEditorBuffer() }
+                            .onChange(of: selectedSector) { _, newValue in
+                                if newValue == 5 { loadRawEditorBuffer() }
+                            }
+                            .onChange(of: client.currentProjectPath) { _, _ in
+                                loadRawEditorBuffer()
+                            }
+                            .onChange(of: client.projectMemoryRawText) { _, newValue in
+                                // Pick up async reloads only when the buffer is not yet bound to this project.
+                                if rawEditorLoadedFor != client.currentProjectPath || rawEditorText.isEmpty {
+                                    rawEditorText = newValue
+                                    rawEditorLoadedFor = client.currentProjectPath
+                                }
+                            }
                     }
                     .padding()
                     .background(Color(NSColor.controlBackgroundColor))
@@ -1849,16 +1913,20 @@ public struct ProjectMemoryView: View {
                             Spacer()
                             Button(L10n.tr(.btnLogAction)) {
                                 guard !actionSummary.isEmpty else { return }
-                                client.logProjectAction(
+                                let logged = client.logProjectAction(
                                     agent: agentName,
                                     summary: actionSummary,
                                     files: filesTouched,
                                     decisions: keyDecisions
                                 )
-                                actionSummary = ""
-                                filesTouched = ""
-                                keyDecisions = ""
-                                statusToast = "✔ " + L10n.tr(.btnLogAction)
+                                if logged {
+                                    actionSummary = ""
+                                    filesTouched = ""
+                                    keyDecisions = ""
+                                    showStatusToast("✔ " + L10n.tr(.btnLogAction))
+                                } else {
+                                    showStatusToast("❌ 日誌寫入失敗，請檢查 AGENT_MEMORY.md")
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(actionSummary.isEmpty)
@@ -1872,7 +1940,7 @@ public struct ProjectMemoryView: View {
                 if let toast = statusToast {
                     Text(toast)
                         .font(.subheadline.bold())
-                        .foregroundColor(.green)
+                        .foregroundColor(toast.hasPrefix("❌") ? .red : .green)
                         .padding(.vertical, 4)
                 }
             }
@@ -1899,15 +1967,13 @@ struct SectorCardView: View {
                 Text(title)
                     .font(.headline)
             }
-            ScrollView {
-                Text(content)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(Color(NSColor.textBackgroundColor))
-                    .cornerRadius(8)
-            }
-            .frame(minHeight: 220)
+            // Plain content (no nested vertical ScrollView inside the outer page ScrollView).
+            Text(content)
+                .font(.system(size: 12, design: .monospaced))
+                .frame(maxWidth: .infinity, minHeight: 220, alignment: .topLeading)
+                .padding()
+                .background(Color(NSColor.textBackgroundColor))
+                .cornerRadius(8)
         }
         .padding()
         .background(Color(NSColor.controlBackgroundColor))

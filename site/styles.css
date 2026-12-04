@@ -82,6 +82,8 @@
 html {
   font-family: var(--font-sans);
   scroll-behavior: smooth;
+  /* Keep anchor targets clear of the fixed navigation bar. */
+  scroll-padding-top: calc(var(--nav-height, 64px) + 12px);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 }

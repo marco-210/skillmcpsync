@@ -3,6 +3,25 @@ import Combine
 import AppKit
 import SwiftUI
 
+/// Thread-safe one-shot continuation gate used by the CLI sync watchdog.
+private final class SyncContinuationGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    private let continuation: CheckedContinuation<Void, Never>
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func resumeOnce() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !resumed else { return }
+        resumed = true
+        continuation.resume()
+    }
+}
+
 @MainActor
 public class DaemonClient: ObservableObject {
     public static let shared = DaemonClient()
@@ -68,7 +87,7 @@ public class DaemonClient: ObservableObject {
             description: "分析本地 SQLite 資料庫 Schema、執行 SQL 查詢與資料檢視",
             icon: "cylinder.split.1x2",
             command: "npx",
-            args: ["-y", "@modelcontextprotocol/server-sqlite", "--db-path", "~/AgentHub/database.sqlite"]
+            args: ["-y", "@modelcontextprotocol/server-sqlite", "--db-path", "\(FileManager.default.homeDirectoryForCurrentUser.path)/AgentHub/database.sqlite"]
         ),
         McpPresetItem(
             name: "puppeteer",
@@ -131,6 +150,7 @@ public class DaemonClient: ObservableObject {
     public init() {
         loadRecentProjects()
         refreshRealSystemState()
+        Task { await checkDaemonConnection() }
     }
 
     // MARK: - Recent Projects Management
@@ -216,8 +236,18 @@ public class DaemonClient: ObservableObject {
     public func removeRecentProject(path: String) {
         recentProjects.removeAll(where: { $0.path == path })
         saveRecentProjects()
-        if currentProjectPath == path, let first = recentProjects.first {
-            switchProject(to: first.path)
+        if currentProjectPath == path {
+            if let first = recentProjects.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
+                switchProject(to: first.path)
+            } else {
+                // No valid project left: fall back to ~/Documents and persist so the path never dangles.
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                let fallback = "\(home)/Documents"
+                currentProjectPath = fallback
+                UserDefaults.standard.set(fallback, forKey: "active_project_path_v2")
+                refreshProjectMemory()
+                addLog("📂 已移除最近專案，切換至預設目錄：\(fallback)")
+            }
         }
     }
 
@@ -264,6 +294,12 @@ public class DaemonClient: ObservableObject {
     }
 
     public func switchProject(to newPath: String) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: newPath, isDirectory: &isDir), isDir.boolValue else {
+            showToast("⚠️ 專案路徑不存在：\(newPath)")
+            addLog("切換專案失敗：路徑不存在 \(newPath)", isError: true)
+            return
+        }
         currentProjectPath = newPath
         UserDefaults.standard.set(newPath, forKey: "active_project_path_v2")
         addOrUpdateRecent(path: newPath)
@@ -277,6 +313,108 @@ public class DaemonClient: ObservableObject {
         statusMessage = "掃描本機 Agent 設定與資源中..."
         refreshRealSystemState()
         await checkDaemonConnection()
+    }
+
+    // MARK: - JSONC Parsing (port of src/utils/json.ts stripJsonComments)
+
+    /// Parses a JSON object that may contain `//` / `/* */` comments and trailing commas (JSONC).
+    static func parseJsoncObject(_ data: Data) -> [String: Any]? {
+        if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return json
+        }
+        guard let raw = String(data: data, encoding: .utf8) else { return nil }
+        let stripped = stripJsonComments(raw)
+        guard let strippedData = stripped.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: strippedData)) as? [String: Any]
+    }
+
+    /// Removes `//` and `/* */` comments plus trailing commas, while preserving string contents.
+    static func stripJsonComments(_ input: String) -> String {
+        let chars = Array(input)
+        var withoutComments = ""
+        withoutComments.reserveCapacity(chars.count)
+        var insideString = false
+        var isEscaped = false
+        var i = 0
+        while i < chars.count {
+            let char = chars[i]
+            let nextChar: Character? = (i + 1 < chars.count) ? chars[i + 1] : nil
+
+            if insideString {
+                withoutComments.append(char)
+                if char == "\\" && !isEscaped {
+                    isEscaped = true
+                } else {
+                    if char == "\"" && !isEscaped { insideString = false }
+                    isEscaped = false
+                }
+                i += 1
+                continue
+            }
+
+            if char == "\"" {
+                insideString = true
+                withoutComments.append(char)
+                i += 1
+                continue
+            }
+
+            if char == "/" && nextChar == "/" {
+                var j = i + 2
+                while j < chars.count && chars[j] != "\n" { j += 1 }
+                i = j
+                continue
+            }
+
+            if char == "/" && nextChar == "*" {
+                var j = i + 2
+                while j + 1 < chars.count && !(chars[j] == "*" && chars[j + 1] == "/") { j += 1 }
+                i = min(j + 2, chars.count)
+                continue
+            }
+
+            withoutComments.append(char)
+            i += 1
+        }
+
+        // Strip trailing commas before closing braces/brackets, only outside strings.
+        let chars2 = Array(withoutComments)
+        var result = ""
+        result.reserveCapacity(chars2.count)
+        insideString = false
+        isEscaped = false
+        var k = 0
+        while k < chars2.count {
+            let char = chars2[k]
+            if insideString {
+                result.append(char)
+                if char == "\\" && !isEscaped {
+                    isEscaped = true
+                } else {
+                    if char == "\"" && !isEscaped { insideString = false }
+                    isEscaped = false
+                }
+                k += 1
+                continue
+            }
+            if char == "\"" {
+                insideString = true
+                result.append(char)
+                k += 1
+                continue
+            }
+            if char == "," {
+                var j = k + 1
+                while j < chars2.count && chars2[j].isWhitespace { j += 1 }
+                if j < chars2.count && (chars2[j] == "]" || chars2[j] == "}") {
+                    k += 1
+                    continue
+                }
+            }
+            result.append(char)
+            k += 1
+        }
+        return result
     }
 
     public func refreshRealSystemState() {
@@ -444,10 +582,10 @@ public class DaemonClient: ObservableObject {
             }
         }
 
-        // B. Read OpenCode MCPs
+        // B. Read OpenCode MCPs (opencode.jsonc may contain comments / trailing commas)
         if FileManager.default.fileExists(atPath: opencodeConfig),
            let data = try? Data(contentsOf: URL(fileURLWithPath: opencodeConfig)),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let json = Self.parseJsoncObject(data),
            let mcp = json["mcp"] as? [String: Any] {
             for (name, val) in mcp {
                 if let dict = val as? [String: Any] {
@@ -753,6 +891,9 @@ public class DaemonClient: ObservableObject {
 
         // 7. Update Overview
         updateOverview()
+
+        // 8. Keep daemon connectivity state fresh (launch / manual refresh)
+        Task { await checkDaemonConnection() }
     }
 
     public func setProjectPath(_ newPath: String) {
@@ -818,6 +959,10 @@ public class DaemonClient: ObservableObject {
                     currentDecisions = []
                     isParsingDecisions = false
                 }
+
+                // Reset per-action fields so values never leak from the previous action.
+                currentAgent = ""
+                currentTimestamp = ""
 
                 // Parse timestamp e.g. [2026-10-25T04:14:00.000Z]
                 if let start = line.range(of: "["), let end = line.range(of: "]") {
@@ -969,13 +1114,16 @@ public class DaemonClient: ObservableObject {
         addLog("✔ 已複製 Agent 開工 Context 到系統剪貼簿！", isSuccess: true)
     }
 
-    private func checkDaemonConnection() async {
+    public func checkDaemonConnection() async {
         do {
             let url = daemonBaseURL.appendingPathComponent("/api/status")
             let (_, response) = try await URLSession.shared.data(from: url)
             if let httpRes = response as? HTTPURLResponse, httpRes.statusCode == 200 {
                 self.isConnected = true
                 self.statusMessage = "Daemon Online (port 4949)"
+            } else {
+                self.isConnected = false
+                self.statusMessage = "原生檔案直連模式 (Direct Native Bridge)"
             }
         } catch {
             self.isConnected = false
@@ -983,10 +1131,21 @@ public class DaemonClient: ObservableObject {
         }
     }
 
+    /// Reads the daemon bearer token from ~/.config/skillmcpsync/daemon-token (plain text).
+    /// Returns nil when the file is missing/empty so older daemon builds still work.
+    private func daemonBearerToken() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let tokenPath = "\(home)/.config/skillmcpsync/daemon-token"
+        guard let raw = try? String(contentsOfFile: tokenPath, encoding: .utf8) else { return nil }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? nil : token
+    }
+
     // MARK: - Real One-Click Cross-Agent Sync
 
     public func triggerSync() async {
         self.isSyncing = true
+        defer { self.isSyncing = false }
         self.statusMessage = "正在執行跨 Agent 雙向全同步..."
         addLog("⚡️ 觸發跨 Agent 雙向全同步 (MCP + Skills + Memory)...")
 
@@ -995,6 +1154,9 @@ public class DaemonClient: ObservableObject {
             let url = daemonBaseURL.appendingPathComponent("/api/sync")
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
+            if let token = daemonBearerToken() {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
             let (data, response) = try await URLSession.shared.data(for: request)
             if let httpRes = response as? HTTPURLResponse, httpRes.statusCode == 200 {
                 syncedViaDaemon = true
@@ -1002,9 +1164,12 @@ public class DaemonClient: ObservableObject {
                 if let str = String(data: data, encoding: .utf8) {
                     addLog("回應: \(str)")
                 }
+            } else {
+                self.isConnected = false
             }
         } catch {
             syncedViaDaemon = false
+            self.isConnected = false
         }
 
         if !syncedViaDaemon {
@@ -1012,9 +1177,9 @@ public class DaemonClient: ObservableObject {
             await executeLocalCliSync()
         }
 
+        await checkDaemonConnection()
         refreshRealSystemState()
         self.overview.lastSyncTime = Date()
-        self.isSyncing = false
         self.statusMessage = "同步完成！所有 Agent 已獲得最新 MCP、Skills 與 Memory。"
         addLog("✔ 跨 Agent 資源同步全數完成！已更新所有設定檔。", isSuccess: true)
     }
@@ -1022,6 +1187,7 @@ public class DaemonClient: ObservableObject {
     private func executeLocalCliSync() async {
         let projectDir = self.currentProjectPath
         await withCheckedContinuation { continuation in
+            let gate = SyncContinuationGate(continuation)
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/bin/zsh")
@@ -1042,12 +1208,12 @@ public class DaemonClient: ObservableObject {
                 let cmd = """
                 NVM_BIN=""
                 if [ -d "$HOME/.nvm/versions/node" ]; then
-                  LATEST_NODE="$(ls "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)"
+                  LATEST_NODE="$(ls "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -n 1)"
                   if [ -n "$LATEST_NODE" ]; then
-                    NVM_BIN=":$HOME/.nvm/versions/node/$LATEST_NODE/bin"
+                    NVM_BIN="$HOME/.nvm/versions/node/$LATEST_NODE/bin:"
                   fi
                 fi
-                export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin${NVM_BIN}"
+                export PATH="${NVM_BIN}/usr/local/bin:/opt/homebrew/bin:$PATH"
                 node "\(scriptPath)" sync
                 """
 
@@ -1057,11 +1223,9 @@ public class DaemonClient: ObservableObject {
                 process.standardOutput = pipe
                 process.standardError = pipe
 
-                do {
-                    try process.run()
+                // Resume exactly once: on termination, watchdog kill, or launch failure.
+                process.terminationHandler = { _ in
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-
                     if let output = String(data: data, encoding: .utf8), !output.isEmpty {
                         let lines = output.components(separatedBy: "\n")
                         DispatchQueue.main.async {
@@ -1070,13 +1234,33 @@ public class DaemonClient: ObservableObject {
                             }
                         }
                     }
+                    gate.resumeOnce()
+                }
+
+                do {
+                    try process.run()
                 } catch {
                     DispatchQueue.main.async {
                         self.addLog("執行同步指令錯誤: \(error.localizedDescription)", isError: true)
                     }
+                    gate.resumeOnce()
+                    return
                 }
 
-                continuation.resume()
+                // Watchdog: never let a hung node process keep isSyncing stuck forever.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 120) {
+                    guard process.isRunning else { return }
+                    process.terminate()
+                    DispatchQueue.main.async {
+                        self.addLog("⚠️ 同步指令逾時 (120s)，已強制終止。", isError: true)
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+                        if process.isRunning {
+                            kill(process.processIdentifier, SIGKILL)
+                        }
+                        gate.resumeOnce()
+                    }
+                }
             }
         }
     }
@@ -1132,10 +1316,12 @@ public class DaemonClient: ObservableObject {
         return currentProjectDirectiveText
     }
 
-    public func injectProjectDirective(toPath: String? = nil) {
+    @discardableResult
+    public func injectProjectDirective(toPath: String? = nil) -> Bool {
         let targetDir = toPath ?? currentProjectPath
         let rawName = URL(fileURLWithPath: targetDir).lastPathComponent
         let projectName = rawName.isEmpty ? "Project" : rawName
+        var failedPaths = Set<String>()
         let directive = """
         # 🎯 \(projectName) 專案 Agent 開工核心準則 (\(projectName) Agent Directive)
         > ⚠️ **所有 Agent (OpenCode / Claude / Cursor / Windsurf) 必讀核心約束：**
@@ -1165,16 +1351,28 @@ public class DaemonClient: ObservableObject {
         """
 
         for ruleFile in ["\(targetDir)/CLAUDE.md", "\(targetDir)/.cursorrules", "\(targetDir)/.windsurfrules"] {
-            appendRule(path: ruleFile, rule: directive, signature: "\(projectName) Agent Directive")
-            appendRule(path: ruleFile, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION")
+            if !appendRule(path: ruleFile, rule: directive, signature: "\(projectName) Agent Directive") {
+                failedPaths.insert(ruleFile)
+            }
+            if !appendRule(path: ruleFile, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION") {
+                failedPaths.insert(ruleFile)
+            }
         }
 
         let cursorRulesDir = "\(targetDir)/.cursor/rules"
-        try? FileManager.default.createDirectory(atPath: cursorRulesDir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(atPath: cursorRulesDir, withIntermediateDirectories: true)
+        } catch {
+            failedPaths.insert(cursorRulesDir)
+        }
         let mdcPath = "\(cursorRulesDir)/agent-memory.mdc"
         if FileManager.default.fileExists(atPath: mdcPath) {
-            appendRule(path: mdcPath, rule: directive, signature: "\(projectName) Agent Directive")
-            appendRule(path: mdcPath, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION")
+            if !appendRule(path: mdcPath, rule: directive, signature: "\(projectName) Agent Directive") {
+                failedPaths.insert(mdcPath)
+            }
+            if !appendRule(path: mdcPath, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION") {
+                failedPaths.insert(mdcPath)
+            }
         } else {
             let mdc = """
             ---
@@ -1186,14 +1384,26 @@ public class DaemonClient: ObservableObject {
 
             \(mandatoryInstruction)
             """
-            try? mdc.write(toFile: mdcPath, atomically: true, encoding: .utf8)
+            do {
+                try mdc.write(toFile: mdcPath, atomically: true, encoding: .utf8)
+            } catch {
+                failedPaths.insert(mdcPath)
+            }
         }
 
         let opencodeDir = "\(targetDir)/.opencode/rules"
-        try? FileManager.default.createDirectory(atPath: opencodeDir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(atPath: opencodeDir, withIntermediateDirectories: true)
+        } catch {
+            failedPaths.insert(opencodeDir)
+        }
         let opencodeRulePath = "\(opencodeDir)/agent_memory.md"
-        appendRule(path: opencodeRulePath, rule: directive, signature: "\(projectName) Agent Directive")
-        appendRule(path: opencodeRulePath, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION")
+        if !appendRule(path: opencodeRulePath, rule: directive, signature: "\(projectName) Agent Directive") {
+            failedPaths.insert(opencodeRulePath)
+        }
+        if !appendRule(path: opencodeRulePath, rule: mandatoryInstruction, signature: "AGENT MEMORY MANDATORY INSTRUCTION") {
+            failedPaths.insert(opencodeRulePath)
+        }
 
         // Ensure AGENT_MEMORY.md exists
         let memFile = "\(targetDir)/AGENT_MEMORY.md"
@@ -1242,12 +1452,25 @@ public class DaemonClient: ObservableObject {
             - **已知問題與待辦事項**: 
             <!-- REFLECTIVE_END -->
             """
-            try? initial.write(toFile: memFile, atomically: true, encoding: .utf8)
+            do {
+                try initial.write(toFile: memFile, atomically: true, encoding: .utf8)
+            } catch {
+                failedPaths.insert(memFile)
+            }
         }
 
         refreshProjectMemory()
-        addLog("✔ 已將 \(projectName) 開工準則與強制閱讀規則注入至: \(targetDir)", isSuccess: true)
-        statusMessage = "已成功注入 \(projectName) 專案開工準則！"
+        if failedPaths.isEmpty {
+            addLog("✔ 已將 \(projectName) 開工準則與強制閱讀規則注入至: \(targetDir)", isSuccess: true)
+            statusMessage = "已成功注入 \(projectName) 專案開工準則！"
+            return true
+        } else {
+            let failedList = failedPaths.sorted().joined(separator: ", ")
+            addLog("❌ 注入專案準則部分失敗：\(failedList)", isError: true)
+            statusMessage = "注入失敗：\(failedList)"
+            showToast("⚠️ 部分規則注入失敗，請檢查檔案權限")
+            return false
+        }
     }
 
     public func injectFocusinPrompt(toPath: String? = nil) {
@@ -1519,22 +1742,33 @@ public class DaemonClient: ObservableObject {
         }
     }
 
-    private func appendRule(path: String, rule: String, signature: String? = nil) {
+    @discardableResult
+    private func appendRule(path: String, rule: String, signature: String? = nil) -> Bool {
         let sig = signature ?? "Agent Directive"
-        if FileManager.default.fileExists(atPath: path) {
-            if let existing = try? String(contentsOfFile: path, encoding: .utf8), !existing.contains(sig) {
+        do {
+            if FileManager.default.fileExists(atPath: path) {
+                let existing = try String(contentsOfFile: path, encoding: .utf8)
+                if existing.contains(sig) { return true }
                 let trimmedExisting = existing.trimmingCharacters(in: .whitespacesAndNewlines)
                 let updated = trimmedExisting.isEmpty ? (rule + "\n") : (trimmedExisting + "\n\n" + rule + "\n")
-                try? updated.write(toFile: path, atomically: true, encoding: .utf8)
+                try updated.write(toFile: path, atomically: true, encoding: .utf8)
+            } else {
+                try (rule + "\n").write(toFile: path, atomically: true, encoding: .utf8)
             }
-        } else {
-            try? (rule + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
         }
     }
 
-    public func logProjectAction(agent: String, summary: String, files: String, decisions: String) {
+    @discardableResult
+    public func logProjectAction(agent: String, summary: String, files: String, decisions: String) -> Bool {
         let memFile = "\(currentProjectPath)/AGENT_MEMORY.md"
-        guard var content = try? String(contentsOfFile: memFile, encoding: .utf8) else { return }
+        guard var content = try? String(contentsOfFile: memFile, encoding: .utf8) else {
+            addLog("❌ 無法讀取 \(memFile)，操作日誌未寫入。", isError: true)
+            showToast("⚠️ 無法讀取 AGENT_MEMORY.md，日誌未寫入")
+            return false
+        }
 
         let dateStr = ISO8601DateFormatter().string(from: Date())
         let filesFormatted = files.isEmpty ? "" : "\n  - **Files Touched**: `\(files.replacingOccurrences(of: ",", with: "`, `"))`"
@@ -1561,9 +1795,16 @@ public class DaemonClient: ObservableObject {
             content += "\n" + newLog
         }
 
-        try? content.write(toFile: memFile, atomically: true, encoding: .utf8)
+        do {
+            try content.write(toFile: memFile, atomically: true, encoding: .utf8)
+        } catch {
+            addLog("❌ 寫入 \(memFile) 失敗：\(error.localizedDescription)", isError: true)
+            showToast("⚠️ 寫入 AGENT_MEMORY.md 失敗")
+            return false
+        }
         refreshProjectMemory()
         addLog("✔ 已將 @\(agent) 的操作日誌記錄進 \(currentProjectPath)/AGENT_MEMORY.md", isSuccess: true)
+        return true
     }
 
     public func generateMemoryMarkdown() -> String {
@@ -1665,6 +1906,11 @@ public class DaemonClient: ObservableObject {
         guard !sanitizedName.isEmpty else { return false }
         let skillFolder = "\(agentHubPath)/skills/\(sanitizedName)"
         let skillFile = "\(skillFolder)/SKILL.md"
+        guard !FileManager.default.fileExists(atPath: skillFolder) else {
+            addLog("建立 Skill 失敗：\(sanitizedName) 已存在，未覆寫。", isError: true)
+            showToast("⚠️ Skill 已存在：\(sanitizedName)")
+            return false
+        }
         do {
             try FileManager.default.createDirectory(atPath: skillFolder, withIntermediateDirectories: true)
             let descText = description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Custom skill module created in AgentHub" : description
@@ -1694,7 +1940,10 @@ public class DaemonClient: ObservableObject {
     }
 
     public func deleteSkill(name: String) -> Bool {
-        let hubFolder = "\(agentHubPath)/skills/\(name)"
+        // Never allow path traversal or deletion outside the canonical AgentHub skills root.
+        guard !name.isEmpty, !name.contains("/"), !name.contains("..") else { return false }
+        let skillsRoot = URL(fileURLWithPath: "\(agentHubPath)/skills").standardizedFileURL.path
+        let hubFolder = "\(skillsRoot)/\(name)"
         let targetFolder: String
         if FileManager.default.fileExists(atPath: hubFolder) {
             targetFolder = hubFolder
@@ -1702,7 +1951,13 @@ public class DaemonClient: ObservableObject {
                   !local.contains("/builtin/"),
                   !local.contains("/plugins/"),
                   FileManager.default.fileExists(atPath: local) {
-            targetFolder = local
+            let standardized = URL(fileURLWithPath: local).standardizedFileURL.path
+            guard standardized.hasPrefix(skillsRoot + "/") else {
+                addLog("刪除失敗：\(name) 不在 AgentHub/skills 之下，已拒絕刪除。", isError: true)
+                showToast("⚠️ 僅允許刪除 AgentHub/skills 內的 Skill")
+                return false
+            }
+            targetFolder = standardized
         } else {
             return false
         }
@@ -1764,14 +2019,15 @@ public class DaemonClient: ObservableObject {
         let rootMcpFile = "\(agentHubPath)/mcp-servers.json"
 
         var current: [String: Any] = [:]
-        if FileManager.default.fileExists(atPath: hubMcpFile),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: hubMcpFile)),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            current = json
-        } else if FileManager.default.fileExists(atPath: rootMcpFile),
-                  let data = try? Data(contentsOf: URL(fileURLWithPath: rootMcpFile)),
-                  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-            current = json
+        // Merge both canonical files (root first, hub wins) so root-only entries are never lost.
+        for filePath in [rootMcpFile, hubMcpFile] {
+            if FileManager.default.fileExists(atPath: filePath),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                for (key, value) in json {
+                    current[key] = value
+                }
+            }
         }
 
         var serverObj: [String: Any] = [
@@ -1835,61 +2091,64 @@ public class DaemonClient: ObservableObject {
     public func toggleMcpServer(name: String) -> Bool {
         let hubMcpFile = "\(agentHubPath)/mcps/mcp-servers.json"
         let rootMcpFile = "\(agentHubPath)/mcp-servers.json"
-        var newStatus = true
-        var changed = false
 
+        // 1. Read the canonical state ONCE (hub first, then root, then discovered servers).
+        var canonicalEnabled: Bool?
         for filePath in [hubMcpFile, rootMcpFile] {
             if FileManager.default.fileExists(atPath: filePath),
                let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
-               var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               var srv = json[name] as? [String: Any] {
-                let currentEnabled = (srv["enabled"] as? Bool) ?? true
-                newStatus = !currentEnabled
-                srv["enabled"] = newStatus
-                json[name] = srv
-                if let updatedData = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
-                    try? updatedData.write(to: URL(fileURLWithPath: filePath), options: .atomic)
-                    changed = true
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let srv = json[name] as? [String: Any] {
+                canonicalEnabled = (srv["enabled"] as? Bool) ?? true
+                break
+            }
+        }
+        if canonicalEnabled == nil, let existing = servers.first(where: { $0.name == name }) {
+            canonicalEnabled = existing.enabled
+        }
+        guard let currentEnabled = canonicalEnabled else { return false }
+        let newStatus = !currentEnabled
+
+        // 2. Merge both files (root first, hub wins) and write the SAME value to both.
+        var merged: [String: Any] = [:]
+        for filePath in [rootMcpFile, hubMcpFile] {
+            if FileManager.default.fileExists(atPath: filePath),
+               let data = try? Data(contentsOf: URL(fileURLWithPath: filePath)),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                for (key, value) in json {
+                    merged[key] = value
                 }
             }
         }
 
-        // If server was discovered from an agent config and not yet saved in AgentHub, persist its toggled state into AgentHub
-        if !changed, let existing = servers.first(where: { $0.name == name }) {
-            newStatus = !existing.enabled
-            var current: [String: Any] = [:]
-            if FileManager.default.fileExists(atPath: hubMcpFile),
-               let data = try? Data(contentsOf: URL(fileURLWithPath: hubMcpFile)),
-               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                current = json
-            }
-            var srvObj: [String: Any] = [
-                "type": existing.type ?? "stdio",
-                "enabled": newStatus
-            ]
+        var srvObj = (merged[name] as? [String: Any]) ?? [:]
+        if srvObj.isEmpty, let existing = servers.first(where: { $0.name == name }) {
+            srvObj["type"] = existing.type ?? "stdio"
             if let cmd = existing.command { srvObj["command"] = cmd }
             if let args = existing.args { srvObj["args"] = args }
             if let url = existing.url { srvObj["url"] = url }
             if let env = existing.env { srvObj["env"] = env }
-            current[name] = srvObj
+        }
+        srvObj["enabled"] = newStatus
+        merged[name] = srvObj
 
+        do {
+            let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
             let hubDir = "\(agentHubPath)/mcps"
-            try? FileManager.default.createDirectory(atPath: hubDir, withIntermediateDirectories: true)
-            if let data = try? JSONSerialization.data(withJSONObject: current, options: [.prettyPrinted, .sortedKeys]) {
-                try? data.write(to: URL(fileURLWithPath: hubMcpFile), options: .atomic)
-                try? data.write(to: URL(fileURLWithPath: rootMcpFile), options: .atomic)
-                changed = true
-            }
+            try FileManager.default.createDirectory(atPath: hubDir, withIntermediateDirectories: true)
+            try data.write(to: URL(fileURLWithPath: hubMcpFile), options: .atomic)
+            try data.write(to: URL(fileURLWithPath: rootMcpFile), options: .atomic)
+        } catch {
+            showToast("切換失敗: \(error.localizedDescription)")
+            addLog("切換 MCP 狀態失敗：\(error.localizedDescription)", isError: true)
+            return false
         }
 
-        if changed {
-            let statusStr = newStatus ? "已啟用" : "已停用"
-            showToast("✔ \(name) \(statusStr)")
-            addLog("✔ MCP 伺服器 \(name) \(statusStr)")
-            refreshRealSystemState()
-            return true
-        }
-        return false
+        let statusStr = newStatus ? "已啟用" : "已停用"
+        showToast("✔ \(name) \(statusStr)")
+        addLog("✔ MCP 伺服器 \(name) \(statusStr)")
+        refreshRealSystemState()
+        return true
     }
 
     public func copyMcpJson(name: String) {
@@ -1940,7 +2199,7 @@ public class DaemonClient: ObservableObject {
         case "opencode":
             targetPath = "\(home)/.config/opencode"
         case "antigravity":
-            targetPath = "\(home)/.gemini/antigravity"
+            targetPath = "\(home)/.gemini/config"
         case "claude", "claude_desktop":
             targetPath = "\(home)/Library/Application Support/Claude"
         case "claude_code":

@@ -25,6 +25,7 @@ public enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor
 public class LanguageManager: ObservableObject {
     public static let shared = LanguageManager()
 
@@ -50,6 +51,7 @@ public class LanguageManager: ObservableObject {
 
 // MARK: - Localized String Lookup
 public struct L10n {
+    @MainActor
     public static func tr(_ key: Key) -> String {
         let lang = LanguageManager.shared.currentLanguage
         return key.text(for: lang)

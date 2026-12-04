@@ -392,4 +392,9 @@ program
     process.on('SIGTERM', shutdown);
   });
 
-program.parse(process.argv);
+try {
+  await program.parseAsync(process.argv);
+} catch (err: any) {
+  logger.error(err?.message || String(err));
+  process.exitCode = 1;
+}

@@ -26,11 +26,11 @@ export class SecretManager {
         if (eqIdx !== -1) {
           const key = trimmed.slice(0, eqIdx).trim();
           let val = trimmed.slice(eqIdx + 1).trim();
-          // Remove wrapping quotes if present
-          if (
-            (val.startsWith('"') && val.endsWith('"')) ||
-            (val.startsWith("'") && val.endsWith("'"))
-          ) {
+          // Remove wrapping quotes if present and unescape double-quoted values
+          // (saveSecretsToEnvFile escapes backslashes and double quotes).
+          if (val.length >= 2 && val.startsWith('"') && val.endsWith('"')) {
+            val = val.slice(1, -1).replace(/\\(["\\])/g, '$1');
+          } else if (val.length >= 2 && val.startsWith("'") && val.endsWith("'")) {
             val = val.slice(1, -1);
           }
           this.localEnv[key] = val;

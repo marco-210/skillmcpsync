@@ -1,6 +1,11 @@
 import http from 'node:http';
-import { loadConfig } from '../core/config.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { loadConfig, getConfigDir, ensureConfigDirs } from '../core/config.js';
+import { SecretManager } from '../core/secrets.js';
 import { SyncManager, sync_all_resources } from './sync_manager.js';
+import { FileLock } from './file_lock.js';
 import { AccessControl, SharedMemoryPool, Blackboard } from '../core/memory.js';
 import { CanonicalMcpServer, CanonicalSkill } from '../core/types.js';
 
@@ -42,11 +47,20 @@ function readJsonBody(req: http.IncomingMessage, maxBytes = 5 * 1024 * 1024): Pr
   });
 }
 
+function safeTokenEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export class SyncDaemon {
   private server: http.Server | null = null;
   private port: number;
   private host: string;
   private vaultPath: string;
+  private authToken = '';
+  private tokenPath = '';
 
   constructor(options: DaemonOptions = {}) {
     this.port = options.port ?? 4949;
@@ -55,18 +69,47 @@ export class SyncDaemon {
     this.vaultPath = options.vaultPath || config.vaultPath;
   }
 
+  /**
+   * Generates a fresh per-run bearer token and persists it (raw string, mode
+   * 0600) to `<configDir>/daemon-token` so the macOS app can authenticate.
+   */
+  private initAuthToken(): string {
+    ensureConfigDirs();
+    const token = crypto.randomBytes(32).toString('hex');
+    const tokenPath = path.join(getConfigDir(), 'daemon-token');
+    fs.writeFileSync(tokenPath, token, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(tokenPath, 0o600);
+    } catch {
+      // best-effort on platforms without POSIX modes
+    }
+    this.authToken = token;
+    this.tokenPath = tokenPath;
+    return token;
+  }
+
+  getTokenPath(): string {
+    return this.tokenPath;
+  }
+
+  private isAuthorized(req: http.IncomingMessage): boolean {
+    const header = req.headers['authorization'];
+    if (typeof header !== 'string') return false;
+    const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+    if (!match) return false;
+    return safeTokenEquals(match[1].trim(), this.authToken);
+  }
+
   start(): Promise<number> {
     return new Promise((resolve, reject) => {
+      this.initAuthToken();
       const syncManager = new SyncManager(this.vaultPath);
       const vault = syncManager.getVault();
       const discovery = syncManager.getDiscovery();
 
       this.server = http.createServer(async (req, res) => {
-        // Enable CORS for macOS desktop webview / UI
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
+        // No wildcard CORS: the daemon is bound to 127.0.0.1 and only the
+        // native macOS app (URLSession) is expected to call it.
         if (req.method === 'OPTIONS') {
           res.writeHead(204);
           res.end();
@@ -75,6 +118,13 @@ export class SyncDaemon {
 
         const url = new URL(req.url || '/', `http://${this.host}:${this.port || 4949}`);
         const pathname = url.pathname;
+
+        // All mutating endpoints require the per-run bearer token.
+        if (req.method === 'POST' && !this.isAuthorized(req)) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Unauthorized: missing or invalid bearer token' }));
+          return;
+        }
 
         try {
           if (pathname === '/api/status' && req.method === 'GET') {
@@ -118,7 +168,23 @@ export class SyncDaemon {
             }
 
             if (payload.servers && typeof payload.servers === 'object') {
-              const mergedServers = { ...vault.readMcpServers(), ...payload.servers };
+              // Never persist raw secrets received over the wire: tokenize first.
+              const config = loadConfig();
+              const secretManager = new SecretManager(config.envFile);
+              const tokenizedServers: Record<string, CanonicalMcpServer> = {};
+              const extractedSecrets: Record<string, string> = {};
+              for (const [name, srv] of Object.entries(payload.servers)) {
+                const { tokenized, extractedSecrets: srvSecrets } = secretManager.tokenizeObject(
+                  srv,
+                  name
+                );
+                tokenizedServers[name] = tokenized;
+                Object.assign(extractedSecrets, srvSecrets);
+              }
+              if (Object.keys(extractedSecrets).length > 0) {
+                secretManager.saveSecretsToEnvFile(extractedSecrets, config.envFile);
+              }
+              const mergedServers = { ...vault.readMcpServers(), ...tokenizedServers };
               vault.writeMcpServers(mergedServers);
             }
             if (Array.isArray(payload.skills) && payload.skills.length > 0) {
@@ -192,37 +258,45 @@ export class SyncDaemon {
               return;
             }
 
-            const rawAcl = vault.readAccessControl();
-            const acl = Object.keys(rawAcl).length > 0
-              ? new AccessControl(rawAcl)
-              : AccessControl.createDefaultTeamACL();
-            const pool = new SharedMemoryPool(acl, 'last_write_wins', vault.readSharedMemory());
-            const conflictsBefore = pool.getConflicts().length;
+            // Serialize the read-modify-write cycle against other agents/daemons.
+            const memoryFile = path.join(this.vaultPath, 'memory', 'shared-memory.json');
+            await FileLock.withLock(
+              memoryFile,
+              async () => {
+                const rawAcl = vault.readAccessControl();
+                const acl = Object.keys(rawAcl).length > 0
+                  ? new AccessControl(rawAcl)
+                  : AccessControl.createDefaultTeamACL();
+                const pool = new SharedMemoryPool(acl, 'last_write_wins', vault.readSharedMemory());
+                const conflictsBefore = pool.getConflicts().length;
 
-            try {
-              const entry = pool.write(
-                data.agent || 'coder',
-                data.namespace || 'shared',
-                data.key,
-                data.value,
-                {
-                  strategy: data.strategy,
-                  expectedVersion: data.expectedVersion,
+                try {
+                  const entry = pool.write(
+                    data.agent || 'coder',
+                    data.namespace || 'shared',
+                    data.key,
+                    data.value,
+                    {
+                      strategy: data.strategy,
+                      expectedVersion: data.expectedVersion,
+                    }
+                  );
+                  const blackboard = new Blackboard(pool);
+                  vault.writeSharedMemory(pool.exportData());
+                  vault.writeBlackboard(blackboard.getState());
+                  res.writeHead(200, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ success: true, entry }));
+                } catch (writeErr: any) {
+                  if (pool.getConflicts().length > conflictsBefore) {
+                    vault.writeSharedMemory(pool.exportData());
+                  }
+                  const statusCode = String(writeErr.message).includes('[AccessControl]') ? 403 : 409;
+                  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ success: false, error: writeErr.message }));
                 }
-              );
-              const blackboard = new Blackboard(pool);
-              vault.writeSharedMemory(pool.exportData());
-              vault.writeBlackboard(blackboard.getState());
-              res.writeHead(200, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: true, entry }));
-            } catch (writeErr: any) {
-              if (pool.getConflicts().length > conflictsBefore) {
-                vault.writeSharedMemory(pool.exportData());
-              }
-              const statusCode = String(writeErr.message).includes('[AccessControl]') ? 403 : 409;
-              res.writeHead(statusCode, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ success: false, error: writeErr.message }));
-            }
+              },
+              { owner: 'daemon-memory', timeoutMs: 30000, staleAfterMs: 120000 }
+            );
             return;
           }
 

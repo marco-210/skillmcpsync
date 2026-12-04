@@ -24,6 +24,7 @@ export class FileLock {
   private targetPath: string;
   private owner: string;
   private fd: number | null = null;
+  private acquired = false;
 
   constructor(targetPath: string, owner = 'skillmcpsync-sync-manager') {
     this.targetPath = path.resolve(targetPath);
@@ -54,6 +55,7 @@ export class FileLock {
       };
       fs.writeSync(fd, JSON.stringify(meta, null, 2), 0, 'utf8');
       this.fd = fd;
+      this.acquired = true;
       return true;
     } catch (err: any) {
       if (err.code === 'EEXIST') {
@@ -96,9 +98,12 @@ export class FileLock {
   }
 
   /**
-   * Release the held lock.
+   * Release the held lock. Only removes the lock file if this instance actually
+   * acquired it and the on-disk metadata still belongs to this process/owner,
+   * so a stale-lock takeover by another agent is never clobbered.
    */
   release(): void {
+    const wasAcquired = this.acquired;
     if (this.fd !== null) {
       try {
         fs.closeSync(this.fd);
@@ -107,49 +112,68 @@ export class FileLock {
       }
       this.fd = null;
     }
+    this.acquired = false;
+
+    if (!wasAcquired) return;
 
     try {
-      if (fs.existsSync(this.lockPath)) {
-        fs.unlinkSync(this.lockPath);
+      if (!fs.existsSync(this.lockPath)) return;
+      const raw = fs.readFileSync(this.lockPath, 'utf8');
+      const meta = JSON.parse(raw) as LockMetadata;
+      if (meta.pid !== process.pid || meta.owner !== this.owner) {
+        return;
       }
+      fs.unlinkSync(this.lockPath);
     } catch {
       // ignore
     }
   }
 
   /**
-   * Check if a held lock is stale (process died or expired).
+   * Check if a held lock is stale. A lock is only considered stale when its
+   * owning PID is no longer alive; age alone never expires a live lock.
+   * Unreadable/corrupt metadata falls back to a generous age threshold.
    */
   private cleanStaleLock(staleAfterMs = 15000): void {
     if (!fs.existsSync(this.lockPath)) return;
 
+    let meta: LockMetadata | null = null;
     try {
-      const raw = fs.readFileSync(this.lockPath, 'utf8');
-      const meta: LockMetadata = JSON.parse(raw);
+      meta = JSON.parse(fs.readFileSync(this.lockPath, 'utf8')) as LockMetadata;
+    } catch {
+      meta = null;
+    }
 
-      // 1. Check if PID is alive
+    if (meta && typeof meta.pid === 'number' && Number.isFinite(meta.pid)) {
       let isAlive = false;
       try {
         // Sending signal 0 checks for process existence without killing it
         process.kill(meta.pid, 0);
         isAlive = true;
-      } catch {
-        isAlive = false;
+      } catch (err: any) {
+        // EPERM means the process exists but belongs to another user
+        isAlive = err?.code === 'EPERM';
       }
 
-      // 2. Check if time has exceeded stale threshold
-      const isExpired = Date.now() - meta.acquiredAt > staleAfterMs;
+      if (!isAlive) {
+        try {
+          fs.unlinkSync(this.lockPath);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
 
-      if (!isAlive || isExpired) {
+    // Invalid/unreadable lock metadata: only clean up after a generous age.
+    try {
+      const stat = fs.statSync(this.lockPath);
+      const generousAgeMs = Math.max(staleAfterMs, 60000);
+      if (Date.now() - stat.mtimeMs > generousAgeMs) {
         fs.unlinkSync(this.lockPath);
       }
     } catch {
-      // Invalid lock file, clean it up
-      try {
-        fs.unlinkSync(this.lockPath);
-      } catch {
-        // ignore
-      }
+      // ignore
     }
   }
 
